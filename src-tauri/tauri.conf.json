@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "PSP-Manager",
+  "version": "0.1.0",
+  "identifier": "io.github.ryukinouu.pspmanager",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1430",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "PSP-Manager",
+        "width": 1100,
+        "height": 720,
+        "minWidth": 820,
+        "minHeight": 540,
+        "center": true,
+        "backgroundColor": "#07080c",
+        "theme": "Dark",
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: http://pspimg.localhost; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "publisher": "Mahir Hassan",
+    "category": "Utility",
+    "shortDescription": "See what is on your PSP and add to it by dropping files in",
+    "copyright": "Copyright (c) 2026 Mahir Hassan",
+    "icon": ["icons/icon.png", "icons/icon.ico"]
+  }
+}

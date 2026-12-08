@@ -1,0 +1,16 @@
+# Dependencies and build output
+node_modules/
+dist/
+out/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Local to one PC (where Cargo builds)
+.cargo/config.toml
+
+# Editors and logs
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.log
+__pycache__/

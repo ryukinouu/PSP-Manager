@@ -1,0 +1,165 @@
+//! What the window can ask of the app. Each command is a thin wrapper around core.rs; work
+//! that reads or writes the memory stick runs off the window's thread, so the window never
+//! freezes while a slow stick answers.
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
+
+use crate::core::{Core, PlanView, Scan};
+use crate::library::Entry;
+use crate::plugins::{Place, Style};
+use crate::stick::Stick;
+use crate::transfer::Decision;
+
+async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppState {
+    version: &'static str,
+    sticks: Vec<Stick>,
+    /// Whether dropped files are recognised and sorted (the setting).
+    recognise: bool,
+    /// A copy is running (the window was reloaded in the middle of one).
+    busy: bool,
+}
+
+#[tauri::command]
+pub async fn get_state(core: State<'_, Core>) -> Result<AppState, String> {
+    let core = core.inner().clone();
+    off_thread(move || Ok(AppState { version: env!("CARGO_PKG_VERSION"), sticks: core.sticks(), recognise: core.settings().recognise, busy: core.busy() })).await
+}
+
+#[tauri::command]
+pub async fn scan(core: State<'_, Core>, root: String) -> Result<Scan, String> {
+    let core = core.inner().clone();
+    off_thread(move || core.scan(&root)).await
+}
+
+#[tauri::command]
+pub async fn list_dir(core: State<'_, Core>, root: String, rel: String) -> Result<Vec<Entry>, String> {
+    let core = core.inner().clone();
+    off_thread(move || core.list(&root, &rel)).await
+}
+
+/// Asks for a folder to use as a memory stick. `None` if the user closed the dialog.
+#[tauri::command]
+pub async fn open_folder(app: AppHandle, core: State<'_, Core>) -> Result<Option<Stick>, String> {
+    let core = core.inner().clone();
+    let dialog = app.dialog().file().set_title("Choose a memory stick folder (it has a PSP folder in it)");
+    off_thread(move || match dialog.blocking_pick_folder().and_then(|folder| folder.into_path().ok()) {
+        Some(folder) => core.add_folder(&folder).map(Some),
+        None => Ok(None),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn forget_folder(core: State<'_, Core>, root: String) -> Result<(), String> {
+    let core = core.inner().clone();
+    off_thread(move || core.forget_folder(&root)).await
+}
+
+/// Asks for files (or, with `folders`, folders) to add. Empty if the user closed the dialog.
+#[tauri::command]
+pub async fn pick(app: AppHandle, folders: bool) -> Result<Vec<String>, String> {
+    let dialog = app.dialog().file().set_title(if folders { "Add folders to the PSP" } else { "Add files to the PSP" });
+    off_thread(move || {
+        let picked = if folders { dialog.blocking_pick_folders() } else { dialog.blocking_pick_files() };
+        Ok(picked.unwrap_or_default().into_iter().filter_map(|path| path.into_path().ok()).map(|path| path.to_string_lossy().into_owned()).collect())
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn take_drops(core: State<'_, Core>) -> Vec<String> {
+    core.take_drops()
+}
+
+#[tauri::command]
+pub async fn plan_add(core: State<'_, Core>, root: String, paths: Vec<String>, here: Option<String>) -> Result<PlanView, String> {
+    let core = core.inner().clone();
+    off_thread(move || core.plan(&root, &paths, here.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn start_add(app: AppHandle, core: State<'_, Core>, root: String, plan: u64, decisions: Vec<Decision>) -> Result<(), String> {
+    let core = core.inner().clone();
+    off_thread(move || core.start_add(&root, plan, &decisions, move |progress| drop(app.emit("transfer", progress)))).await
+}
+
+/// Asks where on this computer to copy things from the PSP, and starts the copy. False if the
+/// user closed the dialog.
+#[tauri::command]
+pub async fn copy_out(app: AppHandle, core: State<'_, Core>, root: String, rels: Vec<String>) -> Result<bool, String> {
+    let core = core.inner().clone();
+    let dialog = app.dialog().file().set_title("Copy to this folder on your computer");
+    off_thread(move || {
+        let Some(dest) = dialog.blocking_pick_folder().and_then(|folder| folder.into_path().ok()) else { return Ok(false) };
+        core.start_copy_out(&root, &rels, &dest, move |progress| drop(app.emit("transfer", progress))).map(|()| true)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn cancel_transfer(core: State<'_, Core>) {
+    core.cancel();
+}
+
+#[tauri::command]
+pub async fn delete_items(core: State<'_, Core>, root: String, rels: Vec<String>) -> Result<(), String> {
+    let core = core.inner().clone();
+    off_thread(move || core.delete(&root, &rels)).await
+}
+
+#[tauri::command]
+pub async fn set_plugin_enabled(core: State<'_, Core>, root: String, list: String, line: usize, enabled: bool) -> Result<(), String> {
+    let core = core.inner().clone();
+    off_thread(move || core.set_plugin_enabled(&root, &list, line, enabled)).await
+}
+
+#[tauri::command]
+pub async fn remove_plugin_line(core: State<'_, Core>, root: String, list: String, line: usize) -> Result<(), String> {
+    let core = core.inner().clone();
+    off_thread(move || core.remove_plugin_line(&root, &list, line)).await
+}
+
+#[tauri::command]
+pub async fn add_plugin(core: State<'_, Core>, root: String, rel: String, place: Place) -> Result<(), String> {
+    let core = core.inner().clone();
+    off_thread(move || core.add_plugin(&root, &rel, place)).await
+}
+
+#[tauri::command]
+pub async fn set_plugin_style(core: State<'_, Core>, root: String, style: Style) -> Result<(), String> {
+    let core = core.inner().clone();
+    off_thread(move || core.set_plugin_style(&root, style)).await
+}
+
+#[tauri::command]
+pub async fn set_recognise(core: State<'_, Core>, on: bool) -> Result<(), String> {
+    let core = core.inner().clone();
+    off_thread(move || core.set_recognise(on)).await
+}
+
+/// Shows something on the stick in File Explorer: a folder opened, a file selected.
+#[tauri::command]
+pub async fn reveal(core: State<'_, Core>, root: String, rel: String) -> Result<(), String> {
+    let core = core.inner().clone();
+    off_thread(move || {
+        let path: PathBuf = core.path(&root, &rel)?;
+        let mut explorer = std::process::Command::new("explorer.exe");
+        if path.is_dir() {
+            explorer.arg(&path);
+        } else {
+            explorer.arg("/select,").arg(&path);
+        }
+        explorer.spawn().map(|_| ()).map_err(|e| format!("File Explorer could not be opened: {e}"))
+    })
+    .await
+}

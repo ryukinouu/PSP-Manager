@@ -1,0 +1,67 @@
+// Typed wrappers for the Rust core's commands (src-tauri/src/commands.rs) and events.
+//
+// `npm run dev` opened in a plain browser has no core; a stand-in (demo.ts) answers instead, so
+// the interface can be worked on, and its pictures taken, without building the app. A release
+// build leaves it out.
+
+import { invoke as coreInvoke } from '@tauri-apps/api/core'
+import { listen as coreListen, type UnlistenFn } from '@tauri-apps/api/event'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
+import type { AppState, Decision, Entry, Place, Plan, Progress, Scan, Stick, Style } from './types.ts'
+
+const demo = import.meta.env.DEV && !('__TAURI_INTERNALS__' in window) ? await import('./demo.ts') : null
+
+const invoke = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
+  demo ? demo.invoke<T>(command, args) : coreInvoke<T>(command, args)
+const listen = <T>(event: string, fn: (payload: T) => void): Promise<UnlistenFn> =>
+  demo ? demo.listen<T>(event, fn) : coreListen<T>(event, (e) => fn(e.payload))
+
+export const getState = () => invoke<AppState>('get_state')
+/** Everything on a stick, and the stick's room as it is now. */
+export const scan = (root: string) => invoke<Scan>('scan', { root })
+export const listDir = (root: string, rel: string) => invoke<Entry[]>('list_dir', { root, rel })
+
+/** Asks for a folder to use as a memory stick; null if the user closed the dialog. */
+export const openFolder = () => invoke<Stick | null>('open_folder')
+export const forgetFolder = (root: string) => invoke<void>('forget_folder', { root })
+/** Asks for files or folders to add; empty if the user closed the dialog. */
+export const pick = (folders: boolean) => invoke<string[]>('pick', { folders })
+/** Paths given on the command line to try a drop with. */
+export const takeDrops = () => invoke<string[]>('take_drops')
+
+/** What each dropped thing is and where it would go. `here`: the folder open in the Files page. */
+export const planAdd = (root: string, paths: string[], here: string | null) => invoke<Plan>('plan_add', { root, paths, here })
+export const startAdd = (root: string, plan: number, decisions: Decision[]) => invoke<void>('start_add', { root, plan, decisions })
+/** Asks where to, then copies from the PSP to the computer. False if the user closed the dialog. */
+export const copyOut = (root: string, rels: string[]) => invoke<boolean>('copy_out', { root, rels })
+export const cancelTransfer = () => invoke<void>('cancel_transfer')
+
+export const deleteItems = (root: string, rels: string[]) => invoke<void>('delete_items', { root, rels })
+export const setPluginEnabled = (root: string, list: string, line: number, enabled: boolean) =>
+  invoke<void>('set_plugin_enabled', { root, list, line, enabled })
+export const removePluginLine = (root: string, list: string, line: number) => invoke<void>('remove_plugin_line', { root, list, line })
+export const addPlugin = (root: string, rel: string, place: Place) => invoke<void>('add_plugin', { root, rel, place })
+export const setPluginStyle = (root: string, style: Style) => invoke<void>('set_plugin_style', { root, style })
+export const setRecognise = (on: boolean) => invoke<void>('set_recognise', { on })
+export const reveal = (root: string, rel: string) => invoke<void>('reveal', { root, rel })
+
+export const onSticks = (fn: (sticks: Stick[]) => void) => listen<Stick[]>('sticks', fn)
+export const onTransfer = (fn: (progress: Progress) => void) => listen<Progress>('transfer', fn)
+
+export type DropEvent = { type: 'over' | 'leave' } | { type: 'drop'; paths: string[] }
+
+/** Files dragged from File Explorer: `over` while they are above the window, `drop` with their
+ *  paths when they are let go, `leave` when they are taken away. */
+export const onFileDrop = (fn: (event: DropEvent) => void): Promise<UnlistenFn> =>
+  demo
+    ? demo.listen<DropEvent>('drop', fn)
+    : getCurrentWebview().onDragDropEvent((e) => {
+        if (e.payload.type === 'drop') fn({ type: 'drop', paths: e.payload.paths })
+        else if (e.payload.type === 'leave') fn({ type: 'leave' })
+        else fn({ type: 'over' })
+      })
+
+/** The address of the picture for something on the stick: a game's icon, a save's, a photo.
+ *  `version` changes when the file does, so an old picture is not shown for a new file. */
+export const imageUrl = (root: string, rel: string, version: number) =>
+  demo ? demo.imageUrl(rel) : `http://pspimg.localhost/?root=${encodeURIComponent(root)}&rel=${encodeURIComponent(rel)}&v=${version}`
