@@ -152,7 +152,7 @@ fn pbp_meta(path: &Path) -> Meta {
 /// The games in ISO (and the folders in it).
 fn discs(root: &Path, cache: &Cache) -> Vec<Item> {
     let mut files = Vec::new();
-    files_under(&root.join("ISO"), 3, &mut files);
+    files_under(&stick::find(root, "ISO"), 3, &mut files);
     files
         .into_iter()
         .filter_map(|(name, path, meta)| {
@@ -181,7 +181,7 @@ fn discs(root: &Path, cache: &Cache) -> Vec<Item> {
 fn programs(root: &Path, cache: &Cache) -> (Vec<Item>, Vec<Item>) {
     // The program in a folder, if it has one, and whether it is a game.
     let program = |dir: &Path, name: &str| -> Option<(bool, Item)> {
-        let eboot = dir.join("EBOOT.PBP");
+        let eboot = stick::find(dir, "EBOOT.PBP");
         let meta = std::fs::metadata(&eboot).ok()?;
         let rel = stick::rel(root, dir)?;
         let found = cache.get(&eboot, &meta, || pbp_meta(&eboot));
@@ -204,7 +204,7 @@ fn programs(root: &Path, cache: &Cache) -> (Vec<Item>, Vec<Item>) {
         Some((game, item))
     };
     let (mut games, mut apps) = (Vec::new(), Vec::new());
-    for (name, path, meta) in entries(&root.join("PSP").join("GAME")) {
+    for (name, path, meta) in entries(&stick::find(root, "PSP/GAME")) {
         if !meta.is_dir() {
             continue;
         }
@@ -235,11 +235,11 @@ fn programs(root: &Path, cache: &Cache) -> (Vec<Item>, Vec<Item>) {
 const ARK_FOLDER: &str = "ARK_01234";
 
 fn saves(root: &Path) -> Vec<Item> {
-    entries(&root.join("PSP").join("SAVEDATA"))
+    entries(&stick::find(root, "PSP/SAVEDATA"))
         .into_iter()
         .filter(|(_, _, meta)| meta.is_dir())
         .filter_map(|(name, path, meta)| {
-            let param = path.join("PARAM.SFO");
+            let param = stick::find(&path, "PARAM.SFO");
             let sfo = std::fs::read(&param).ok().and_then(|bytes| Sfo::parse(&bytes));
             let ark = name.eq_ignore_ascii_case(ARK_FOLDER);
             Some(Item {
@@ -253,7 +253,7 @@ fn saves(root: &Path) -> Vec<Item> {
                 tag: if ark { "SYSTEM".into() } else { String::new() },
                 size: folder_size(&path),
                 modified: std::fs::metadata(&param).map(|m| modified(&m)).unwrap_or_else(|_| modified(&meta)),
-                icon: path.join("ICON0.PNG").is_file(),
+                icon: stick::find(&path, "ICON0.PNG").is_file(),
                 folder: true,
                 locked: ark,
             })
@@ -265,7 +265,7 @@ fn saves(root: &Path) -> Vec<Item> {
 fn media_in(root: &Path, folders: &[&str], kind: Kind) -> Vec<Item> {
     let mut items = Vec::new();
     for folder in folders {
-        let base = root.join(folder);
+        let base = stick::find(root, folder);
         let mut files = Vec::new();
         files_under(&base, 5, &mut files);
         for (name, path, meta) in files {
@@ -283,7 +283,7 @@ fn media_in(root: &Path, folders: &[&str], kind: Kind) -> Vec<Item> {
 }
 
 fn themes(root: &Path) -> Vec<Item> {
-    entries(&root.join("PSP").join("THEME"))
+    entries(&stick::find(root, "PSP/THEME"))
         .into_iter()
         .filter_map(|(name, path, meta)| {
             let (stem, ext) = split_name(&name);
@@ -381,10 +381,10 @@ const MAX_IMAGE: u64 = 24 * 1024 * 1024;
 pub fn image(root: &Path, rel: &str) -> Option<(Vec<u8>, &'static str)> {
     let path = stick::resolve(root, rel).ok()?;
     if path.is_dir() {
-        if let Ok(bytes) = std::fs::read(path.join("ICON0.PNG")) {
+        if let Ok(bytes) = std::fs::read(stick::find(&path, "ICON0.PNG")) {
             return Some((bytes, "image/png"));
         }
-        let mut file = File::open(path.join("EBOOT.PBP")).ok()?;
+        let mut file = File::open(stick::find(&path, "EBOOT.PBP")).ok()?;
         return Some((pbp::icon(&mut file).ok()??, "image/png"));
     }
     let name = path.file_name()?.to_string_lossy().into_owned();

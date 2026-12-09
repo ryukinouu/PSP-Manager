@@ -7,6 +7,7 @@ mod commands;
 pub mod core;
 pub mod disc;
 pub mod library;
+pub mod mounts;
 pub mod patch;
 pub mod pbp;
 pub mod plugins;
@@ -16,7 +17,19 @@ pub mod sfo;
 pub mod source;
 pub mod stick;
 pub mod transfer;
+#[cfg(unix)]
+pub mod unix;
+#[cfg(windows)]
 pub mod win;
+
+/// The calls that differ between Windows (win.rs) and Linux and macOS (unix.rs), under one
+/// name: `os::space`, `os::reveal`, `os::unprotect`, `os::FILE_MANAGER` and the like.
+pub mod os {
+    #[cfg(unix)]
+    pub use crate::unix::*;
+    #[cfg(windows)]
+    pub use crate::win::*;
+}
 
 #[cfg(test)]
 mod fixtures;
@@ -33,13 +46,16 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
 use crate::core::Core;
 
 // The theme's `--ink-0`, `--text-2` and `--ink-4` (src/theme.css), as `0xRRGGBB`: the window's
-// title bar, its title and its border.
+// title bar, its title and its border (on Windows; elsewhere the desktop draws the frame).
+#[cfg_attr(not(windows), allow(dead_code))]
 const CAPTION: u32 = 0x07080c;
+#[cfg_attr(not(windows), allow(dead_code))]
 const TEXT: u32 = 0xadb3c4;
+#[cfg_attr(not(windows), allow(dead_code))]
 const BORDER: u32 = 0x1e2330;
 
 /// `%41` and the like back into the characters they stand for.
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -64,8 +80,9 @@ fn query_value(query: &str, name: &str) -> Option<String> {
     query.split('&').filter_map(|pair| pair.split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| percent_decode(value))
 }
 
-/// Answers the window's requests for pictures (`http://pspimg.localhost/?root=..&rel=..`): a
-/// game's icon, a save's, a photo. Only paths inside a memory stick are served.
+/// Answers the window's requests for pictures (`http://pspimg.localhost/?root=..&rel=..` on
+/// Windows, `pspimg://localhost/?root=..&rel=..` on Linux and macOS): a game's icon, a save's, a
+/// photo. Only paths inside a memory stick are served.
 fn picture(core: &Core, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let query = request.uri().query().unwrap_or("");
     let found = query_value(query, "root").zip(query_value(query, "rel")).and_then(|(root, rel)| core.image(&root, &rel));
@@ -101,6 +118,7 @@ fn show_window(app: &AppHandle) {
 }
 
 pub fn run() {
+    os::prepare_web_view();
     let args = cli::parse(std::env::args().skip(1));
     let offscreen = args.offscreen;
     let mut builder = tauri::Builder::default();
@@ -120,9 +138,12 @@ pub fn run() {
             let core = Core::new(args);
             app.manage(core.clone());
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(windows)]
                 if let Ok(hwnd) = window.hwnd() {
                     win::tint_frame(hwnd.0 as isize, CAPTION, TEXT, BORDER);
                 }
+                // Off the screen for automated runs where the system lets a window place itself
+                // (Windows, macOS, X11); a Wayland desktop places windows itself.
                 if offscreen {
                     let _ = window.set_position(PhysicalPosition::new(-30000, -30000));
                     let _ = window.show();

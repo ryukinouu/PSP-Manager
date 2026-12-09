@@ -9,6 +9,8 @@ import { confirm, errorText, toast } from './ui.svelte.ts'
 
 export const app = $state({
   version: '',
+  /** What the system's file manager is called (see format.ts: showIn). */
+  fileManager: '',
   /** False until the core has answered for the first time. */
   ready: false,
   sticks: [] as Stick[],
@@ -317,6 +319,7 @@ export function start(): () => void {
     .getState()
     .then(async (state) => {
       app.version = state.version
+      app.fileManager = state.fileManager
       app.recognise = state.recognise
       setSticks(state.sticks)
       app.ready = true

@@ -1,5 +1,6 @@
 //! The few Windows calls the app makes itself: what kind of drive a letter is, a volume's name
-//! and file system, the room on it, and the colours of the window's frame.
+//! and file system, the room on it, showing something in File Explorer, and the colours of the
+//! window's frame. unix.rs has the same for Linux and macOS.
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -56,6 +57,35 @@ pub fn space(path: &Path) -> Option<(u64, u64)> {
     let ok = unsafe { GetDiskFreeSpaceExW(wide(path).as_ptr(), &mut free, &mut total, null_mut()) };
     (ok != 0).then_some((total, free))
 }
+
+/// What the file manager is called, as the window names it.
+pub const FILE_MANAGER: &str = "File Explorer";
+
+/// Shows something in File Explorer: a folder opened, a file selected in its folder.
+pub fn reveal(path: &Path) -> Result<(), String> {
+    let mut explorer = std::process::Command::new("explorer.exe");
+    if path.is_dir() {
+        explorer.arg(path);
+    } else {
+        explorer.arg("/select,").arg(path);
+    }
+    explorer.spawn().map(|_| ()).map_err(|e| format!("File Explorer could not be opened: {e}"))
+}
+
+/// Lets a file be written or deleted that is marked as not to be changed: takes off its
+/// read-only mark.
+pub fn unprotect(path: &Path) -> std::io::Result<()> {
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    if permissions.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(path, permissions)?;
+    }
+    Ok(())
+}
+
+/// Nothing to do before WebView2 starts (see unix.rs for Linux).
+pub fn prepare_web_view() {}
 
 /// `0xRRGGBB` as the `0x00BBGGRR` Windows wants.
 fn colorref(rgb: u32) -> u32 {

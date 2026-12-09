@@ -1,6 +1,6 @@
 [package]
 name = "psp-manager"
-version = "0.2.0"
+version = "0.3.0"
 description = "PSP-Manager: see what is on your PSP and add to it by dropping files in"
 authors = ["Mahir Hassan"]
 license = "GPL-3.0-or-later"
@@ -28,11 +28,18 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["ppmd", "bzip2"] }
 # The LZMA2 unpacker (sevenz-rust2 uses it too), for patches made with `xdelta3 -S lzma`.
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "optimization"] }
+
+[target.'cfg(windows)'.dependencies]
+# Drives, volumes and the room on them, and the colours of the window's frame (win.rs).
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Storage_FileSystem",
 ] }
+
+[target.'cfg(unix)'.dependencies]
+# The room on a volume and its file system, and on macOS the mounted volumes (unix.rs).
+libc = "0.2"
 
 [dev-dependencies]
 # The tests also write 7z archives of their own.

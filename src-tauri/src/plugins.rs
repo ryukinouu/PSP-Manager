@@ -120,8 +120,8 @@ fn kind_of(list: &Path) -> Option<ListKind> {
 /// The plugin lists that exist on the stick.
 fn lists(root: &Path) -> Vec<PathBuf> {
     let folder = root.join(folder_name(root));
-    let mut all = vec![folder.join("PLUGINS.TXT"), root.join("PSP").join("SAVEDATA").join("ARK_01234").join("PLUGINS.TXT")];
-    all.extend(CLASSIC_LISTS.iter().map(|name| folder.join(name)));
+    let mut all = vec![stick::find(&folder, "PLUGINS.TXT"), stick::find(root, "PSP/SAVEDATA/ARK_01234/PLUGINS.TXT")];
+    all.extend(CLASSIC_LISTS.iter().map(|name| stick::find(&folder, name)));
     all.into_iter().filter(|path| path.is_file()).collect()
 }
 
@@ -129,14 +129,14 @@ fn lists(root: &Path) -> Vec<PathBuf> {
 pub fn detect(root: &Path) -> Option<Style> {
     let found = lists(root);
     let has = |kind: fn(&ListKind) -> bool| found.iter().filter_map(|l| kind_of(l)).any(|k| kind(&k));
-    let game = root.join("PSP").join("GAME");
+    let game = stick::find(root, "PSP/GAME");
     if has(|k| *k == ListKind::Ark) {
         Some(Style::Ark)
     } else if has(|k| matches!(k, ListKind::Classic(_))) {
         Some(Style::Classic)
-    } else if root.join("PSP").join("SAVEDATA").join("ARK_01234").is_dir() || game.join("ARK_Loader").is_dir() {
+    } else if stick::find(root, "PSP/SAVEDATA/ARK_01234").is_dir() || stick::find(&game, "ARK_Loader").is_dir() {
         Some(Style::Ark)
-    } else if ["PROUPDATE", "FastRecovery", "CIPL_Flasher"].iter().any(|dir| game.join(dir).is_dir()) {
+    } else if ["PROUPDATE", "FastRecovery", "CIPL_Flasher"].iter().any(|dir| stick::find(&game, dir).is_dir()) {
         Some(Style::Classic)
     } else {
         None
@@ -335,8 +335,9 @@ fn rel_of(root: &Path, list: &Path, path: &str) -> Option<String> {
     } else {
         format!("{}/{}", stick::rel(root, list.parent()?)?, path)
     };
+    // As it is spelt on the stick, which may be in other capitals than in the list.
     let rel = stick::join(&[&inside]);
-    stick::resolve(root, &rel).ok().map(|_| rel)
+    stick::resolve(root, &rel).ok().and_then(|path| stick::rel(root, &path))
 }
 
 fn plugin_files(root: &Path, folder: &str) -> Vec<(String, u64)> {
@@ -369,7 +370,7 @@ pub fn view(root: &Path, chosen: Option<Style>) -> View {
         let (Some(kind), Ok(text), Some(list_rel)) = (kind_of(&list), read_text(&list), stick::rel(root, &list)) else { continue };
         for line in parse(&text, kind) {
             let rel = rel_of(root, &list, &line.path);
-            let size = rel.as_ref().and_then(|rel| std::fs::metadata(root.join(rel)).ok()).map(|meta| meta.len());
+            let size = rel.as_ref().and_then(|rel| std::fs::metadata(stick::find(root, rel)).ok()).map(|meta| meta.len());
             let name = line.path.rsplit(['/', '\\']).next().unwrap_or(&line.path).to_string();
             view.entries.push(Entry {
                 list: list_rel.clone(),
@@ -454,8 +455,8 @@ pub fn add(root: &Path, style: Style, rel: &str, place: Place) -> io::Result<()>
         change(&list, |text, kind| with_plugin(text, kind, runlevel, &format!("{}/{}", device_of(text, kind), rel)))
     };
     match style {
-        Style::Ark => add_to(folder.join("PLUGINS.TXT"), place.runlevel()),
-        Style::Classic => place.classic_lists().iter().try_for_each(|name| add_to(folder.join(name), "")),
+        Style::Ark => add_to(stick::find(&folder, "PLUGINS.TXT"), place.runlevel()),
+        Style::Classic => place.classic_lists().iter().try_for_each(|name| add_to(stick::find(&folder, name), "")),
     }
 }
 

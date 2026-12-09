@@ -16,12 +16,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::classify::{classify, Found, Kind};
 use crate::disc;
+use crate::os;
 use crate::patch::{self, Patch, Source};
 use crate::plugins::{self, Place, Style};
 use crate::sevenz;
 use crate::source::{split_name, Node, Src};
 use crate::stick;
-use crate::win;
 
 /// FAT32 cannot hold a file of this size or more.
 const FAT32_LIMIT: u64 = 4 * 1024 * 1024 * 1024 - 1;
@@ -472,6 +472,11 @@ pub struct Batch {
 /// What is done after a row's files are copied: putting its plugins into the plugin list.
 pub type After = Box<dyn FnOnce() -> io::Result<()> + Send>;
 
+/// A path inside what was dropped (`sub/name.ext`) as a path of this computer's.
+fn local(inside: &str) -> PathBuf {
+    inside.split('/').filter(|part| !part.is_empty()).collect()
+}
+
 /// A file or folder of this computer, copied as it is into `dir`.
 fn as_it_is(raw: &Path, dir: &Path) -> io::Result<Vec<Job>> {
     let node = Node::from_path(raw)?;
@@ -479,7 +484,7 @@ fn as_it_is(raw: &Path, dir: &Path) -> io::Result<Vec<Job>> {
     Ok(node
         .files()
         .into_iter()
-        .filter_map(|(path, file)| Some(Job { src: file.src.clone()?, dest: base.join(path.replace('/', "\\")), size: file.size, patch: None }))
+        .filter_map(|(path, file)| Some(Job { src: file.src.clone()?, dest: base.join(local(&path)), size: file.size, patch: None }))
         .collect())
 }
 
@@ -535,7 +540,7 @@ pub fn batches_out(root: &Path, rels: &[String], dest: &Path) -> Result<Vec<Batc
             .files()
             .into_iter()
             .filter_map(|(inside, file)| {
-                let to = if node.folder { dest.join(&name).join(inside.replace('/', "\\")) } else { dest.join(&name) };
+                let to = if node.folder { dest.join(&name).join(local(&inside)) } else { dest.join(&name) };
                 Some(Job { src: file.src.clone()?, dest: to, size: file.size, patch: None })
             })
             .collect();
@@ -621,17 +626,6 @@ fn pump(from: &mut dyn Read, to: &mut File, cancel: &AtomicBool, moved: &mut dyn
     }
 }
 
-/// Lets a file be written or deleted that is marked as not to be changed.
-fn unprotect(path: &Path) -> io::Result<()> {
-    let mut permissions = std::fs::metadata(path)?.permissions();
-    if permissions.readonly() {
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        std::fs::set_permissions(path, permissions)?;
-    }
-    Ok(())
-}
-
 /// Writes a file into place: `write` fills it under another name beside `dest`, `check` looks
 /// at the result, and only then does it take the place of what was there. `Ok(false)` if
 /// `write` says it was cancelled; then, and after a failure, nothing has changed.
@@ -655,7 +649,7 @@ fn put(dest: &Path, write: &mut dyn FnMut(&mut File) -> io::Result<bool>, check:
         // The move replaces what is there in one step. It is refused for a file marked as not
         // to be changed: then the mark is taken off first.
         if std::fs::rename(&part, dest).is_err() {
-            unprotect(dest)?;
+            os::unprotect(dest)?;
             std::fs::rename(&part, dest)?;
         }
         Ok(true)
@@ -722,7 +716,7 @@ impl<'a> Work<'a> {
             self.scratch = Some(Scratch::new()?);
         }
         let dir = self.scratch.as_ref().map(|scratch| scratch.path().to_path_buf()).unwrap_or_default();
-        if let Some((_, free)) = win::space(&dir) {
+        if let Some((_, free)) = os::space(&dir) {
             if size > free {
                 return Err(io::Error::other(format!(
                     "it has to be unpacked on this computer first, and there is not enough room for that: {} more is needed on the drive of {}",
@@ -898,7 +892,7 @@ fn apply(job: &Job, patch: &PatchJob, game: &Path, patch_file: &Path, cancel: &A
     // same whether written large or small.
     let same = |old: &Path| old.to_string_lossy().eq_ignore_ascii_case(&job.dest.to_string_lossy());
     if let Some(old) = patch.remove.as_ref().filter(|old| placed && !same(old)) {
-        unprotect(old).and_then(|()| std::fs::remove_file(old)).map_err(|e| io::Error::other(format!("the patched game is on the PSP, but the unpatched one could not be deleted: {e}")))?;
+        os::unprotect(old).and_then(|()| std::fs::remove_file(old)).map_err(|e| io::Error::other(format!("the patched game is on the PSP, but the unpatched one could not be deleted: {e}")))?;
     }
     Ok(placed)
 }

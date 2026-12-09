@@ -1,7 +1,7 @@
 <script lang="ts">
   // The stick's plugins: every line of its plugin lists with a switch, and the plugin files no
   // list names yet. The lists are the custom firmware's own text files; this page edits them.
-  import { count, formatSize } from './format.ts'
+  import { count, formatSize, showIn } from './format.ts'
   import { addPlugin, app, pickAndAdd, remove, removePluginLine, reveal, setPluginEnabled, setPluginStyle } from './store.svelte.ts'
   import type { Place, PluginEntry, Style } from './types.ts'
   import { confirm } from './ui.svelte.ts'
@@ -109,7 +109,12 @@
           {/if}
           <div class="actions">
             {#if entry.rel && !entry.missing}
-              <button class="btn btn-quiet btn-s btn-icon" title="Show in File Explorer" aria-label="Show {entry.name} in File Explorer" onclick={() => reveal(entry.rel!)}>
+              <button
+                class="btn btn-quiet btn-s btn-icon"
+                title={showIn(app.fileManager)}
+                aria-label={showIn(app.fileManager).replace('Show', `Show ${entry.name}`)}
+                onclick={() => reveal(entry.rel!)}
+              >
                 <Icon name="external" size={15} />
               </button>
             {/if}

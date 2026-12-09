@@ -22,6 +22,10 @@ async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> 
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
     version: &'static str,
+    /// The system the app runs on: `windows`, `macos` or `linux`.
+    system: &'static str,
+    /// What its file manager is called: `File Explorer`, `Finder`, `the file manager`.
+    file_manager: &'static str,
     sticks: Vec<Stick>,
     /// Whether dropped files are recognised and sorted (the setting).
     recognise: bool,
@@ -32,7 +36,17 @@ pub struct AppState {
 #[tauri::command]
 pub async fn get_state(core: State<'_, Core>) -> Result<AppState, String> {
     let core = core.inner().clone();
-    off_thread(move || Ok(AppState { version: env!("CARGO_PKG_VERSION"), sticks: core.sticks(), recognise: core.settings().recognise, busy: core.busy() })).await
+    off_thread(move || {
+        Ok(AppState {
+            version: env!("CARGO_PKG_VERSION"),
+            system: std::env::consts::OS,
+            file_manager: crate::os::FILE_MANAGER,
+            sticks: core.sticks(),
+            recognise: core.settings().recognise,
+            busy: core.busy(),
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -173,19 +187,10 @@ pub async fn set_recognise(core: State<'_, Core>, on: bool) -> Result<(), String
     off_thread(move || core.set_recognise(on)).await
 }
 
-/// Shows something on the stick in File Explorer: a folder opened, a file selected.
+/// Shows something on the stick in the file manager (File Explorer, Finder, or the Linux
+/// desktop's): a folder opened, a file selected.
 #[tauri::command]
 pub async fn reveal(core: State<'_, Core>, root: String, rel: String) -> Result<(), String> {
     let core = core.inner().clone();
-    off_thread(move || {
-        let path: PathBuf = core.path(&root, &rel)?;
-        let mut explorer = std::process::Command::new("explorer.exe");
-        if path.is_dir() {
-            explorer.arg(&path);
-        } else {
-            explorer.arg("/select,").arg(&path);
-        }
-        explorer.spawn().map(|_| ()).map_err(|e| format!("File Explorer could not be opened: {e}"))
-    })
-    .await
+    off_thread(move || crate::os::reveal(&core.path(&root, &rel)?)).await
 }

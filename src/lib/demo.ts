@@ -381,7 +381,14 @@ type Args = Record<string, unknown>
 function answer(command: string, args: Args): unknown {
   switch (command) {
     case 'get_state':
-      return { version: '0.2.0', sticks: scene === 'none' ? [] : [scanNow().stick], recognise, busy: false } satisfies AppState
+      return {
+        version: '0.3.0',
+        system: 'windows',
+        fileManager: 'File Explorer',
+        sticks: scene === 'none' ? [] : [scanNow().stick],
+        recognise,
+        busy: false,
+      } satisfies AppState
     case 'scan':
       return scanNow()
     case 'list_dir':

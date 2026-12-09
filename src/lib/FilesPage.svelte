@@ -1,7 +1,7 @@
 <script lang="ts">
   // The memory stick as plain folders and files, for what the other pages do not show. What is
   // dropped while this page is open and is not recognised goes into the folder shown here.
-  import { count, crumbs, formatDate, formatSize } from './format.ts'
+  import { count, crumbs, formatDate, formatSize, openIn, showIn } from './format.ts'
   import { app, openFolder, pickAndAdd, refresh, reveal } from './store.svelte.ts'
   import Icon from './Icon.svelte'
   import ItemActions from './ItemActions.svelte'
@@ -24,8 +24,8 @@
         {/if}
       </p>
     </div>
-    <button class="btn btn-quiet" title="Show this folder in File Explorer" onclick={() => reveal(app.folder)}>
-      <Icon name="external" size={15} />Open in Explorer
+    <button class="btn btn-quiet" title={showIn(app.fileManager).replace('Show', 'Show this folder')} onclick={() => reveal(app.folder)}>
+      <Icon name="external" size={15} />{openIn(app.fileManager)}
     </button>
     <button class="btn btn-ghost" disabled={app.planning} onclick={() => pickAndAdd(false)}><Icon name="plus" size={16} />Add here</button>
   </header>

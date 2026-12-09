@@ -141,7 +141,7 @@ impl Core {
         let mut found: Vec<Stick> = stick::drives().iter().map(|root| stick::describe(root, false)).collect();
         for folder in self.settings().folders {
             let path = PathBuf::from(&folder);
-            if stick::looks_like_one(&path) && !found.iter().any(|s| s.root.eq_ignore_ascii_case(&folder)) {
+            if stick::looks_like_one(&path) && !found.iter().any(|s| stick::same_root(&s.root, &folder)) {
                 found.push(stick::describe(&path, true));
             }
         }
@@ -170,7 +170,7 @@ impl Core {
         }
         let text = folder.to_string_lossy().into_owned();
         self.change_settings(|settings| {
-            if !settings.folders.iter().any(|f| f.eq_ignore_ascii_case(&text)) {
+            if !settings.folders.iter().any(|f| stick::same_root(f, &text)) {
                 settings.folders.push(text.clone());
             }
         })?;
@@ -178,7 +178,7 @@ impl Core {
     }
 
     pub fn forget_folder(&self, root: &str) -> Result<(), String> {
-        self.change_settings(|settings| settings.folders.retain(|f| !f.eq_ignore_ascii_case(root)))
+        self.change_settings(|settings| settings.folders.retain(|f| !stick::same_root(f, root)))
     }
 
     fn style(&self, root: &Path) -> Option<Style> {
@@ -243,7 +243,7 @@ impl Core {
         let root = self.root(named)?;
         let stick = self.describe(&root);
         let recognise = self.settings().recognise;
-        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let paths: Vec<PathBuf> = paths.iter().map(|path| local_path(path)).collect();
         // What is on the stick already is not dropped onto itself.
         if paths.iter().any(|path| path.starts_with(&root)) {
             return Err("That is already on this PSP.".into());
@@ -394,6 +394,17 @@ impl Core {
     pub fn busy(&self) -> bool {
         self.0.busy.load(Ordering::SeqCst)
     }
+}
+
+/// A dropped path as a path of this computer. The window hands over paths; a `file://` address
+/// (as some Linux file managers drag) is turned into one, with its `%20` and the like undone.
+pub fn local_path(text: &str) -> PathBuf {
+    let Some(rest) = text.strip_prefix("file://") else { return PathBuf::from(text) };
+    // `file:///home/me/a` or `file://localhost/home/me/a`; on Windows `file:///C:/Users/a`.
+    let path = rest.strip_prefix("localhost").unwrap_or(rest);
+    let path = crate::percent_decode(path);
+    let windows_drive = path.len() >= 3 && path.as_bytes()[0] == b'/' && path.as_bytes()[2] == b':' && path.as_bytes()[1].is_ascii_alphabetic();
+    PathBuf::from(if cfg!(windows) && windows_drive { path[1..].to_string() } else { path })
 }
 
 /// Why a patched game of this size cannot be written with this much room left on the stick,
@@ -605,6 +616,32 @@ mod tests {
         assert_eq!(core.sticks().len(), 1);
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn dropped_addresses_become_paths() {
+        assert_eq!(local_path("/home/me/Downloads/a b.iso"), PathBuf::from("/home/me/Downloads/a b.iso"));
+        assert_eq!(local_path("file:///home/me/Downloads/Lumen%20Drift%20(USA).iso"), PathBuf::from("/home/me/Downloads/Lumen Drift (USA).iso"));
+        assert_eq!(local_path("file://localhost/home/me/caf%C3%A9%2C%25.zip"), PathBuf::from("/home/me/café,%.zip"));
+        if cfg!(windows) {
+            assert_eq!(local_path("file:///C:/Users/me/a%20b.iso"), PathBuf::from("C:/Users/me/a b.iso"));
+            assert_eq!(local_path("C:\\Users\\me\\a.iso"), PathBuf::from("C:\\Users\\me\\a.iso"));
+        }
+    }
+
+    #[test]
+    fn a_dropped_file_address_is_planned_like_its_path() {
+        let from = scratch("core-uri-from");
+        let root = make_stick("core-uri-to");
+        put(&from, "Road Songs/01 Dust.mp3", b"la");
+        let core = core_for(&root);
+        let named = root.to_string_lossy().into_owned();
+        let folder = from.join("Road Songs").to_string_lossy().replace('\\', "/");
+        let address = format!("file://{}{}", if folder.starts_with('/') { "" } else { "/" }, folder.replace(' ', "%20"));
+        let plan = core.plan(&named, &[address], None).unwrap();
+        assert_eq!(plan.items.iter().map(|i| (i.name.as_str(), i.folder.as_str())).collect::<Vec<_>>(), [("Road Songs", "MUSIC")]);
+        std::fs::remove_dir_all(from).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

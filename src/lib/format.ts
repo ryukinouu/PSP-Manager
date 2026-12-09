@@ -48,6 +48,18 @@ export function baseName(rel: string): string {
   return rel.slice(rel.lastIndexOf('/') + 1)
 }
 
+/** "Show in File Explorer", "Show in Finder", "Show in the file manager": `fileManager` is what
+ *  the core calls the system's file manager (empty until it has said). */
+export function showIn(fileManager: string): string {
+  return `Show in ${fileManager || 'the file manager'}`
+}
+
+/** The short form for a button: "Open in Explorer", "Open in Finder", "Open in file manager". */
+export function openIn(fileManager: string): string {
+  const name = fileManager === 'File Explorer' ? 'Explorer' : fileManager.replace(/^the /, '') || 'file manager'
+  return `Open in ${name}`
+}
+
 /** Whether `text` has every word of `query`, capitals aside. An empty query matches all. */
 export function matches(query: string, ...text: string[]): boolean {
   const hay = text.join(' ').toLowerCase()

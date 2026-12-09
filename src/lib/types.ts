@@ -5,7 +5,7 @@
 export interface Stick {
   root: string
   name: string
-  /** `D:` or the folder's path. */
+  /** `D:`, the volume's folder (`/media/me/PSP`, `/Volumes/PSP`) or the folder's path. */
   place: string
   folder: boolean
   total: number
@@ -203,6 +203,10 @@ export interface Progress {
 
 export interface AppState {
   version: string
+  /** The system the app runs on. */
+  system: 'windows' | 'macos' | 'linux' | string
+  /** What its file manager is called: "File Explorer", "Finder", "the file manager". */
+  fileManager: string
   sticks: Stick[]
   recognise: boolean
   busy: boolean

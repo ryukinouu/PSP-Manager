@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Shown while files from File Explorer are held over the window: where they will go.
+  // Shown while files from the file manager are held over the window: where they will go.
   import { app } from './store.svelte.ts'
   import Icon from './Icon.svelte'
 

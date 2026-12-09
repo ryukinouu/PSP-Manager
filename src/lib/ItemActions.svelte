@@ -1,6 +1,7 @@
 <script lang="ts">
-  // What can be done with one thing on the stick: show it in File Explorer, copy it to the
+  // What can be done with one thing on the stick: show it in the file manager, copy it to the
   // computer, delete it; and for a game's disc image, apply a patch to it.
+  import { showIn } from './format.ts'
   import { app, copyOut, patchGame, remove, reveal } from './store.svelte.ts'
   import Icon from './Icon.svelte'
 
@@ -21,7 +22,12 @@
       <Icon name="patch" size={15} />
     </button>
   {/if}
-  <button class="btn btn-quiet btn-s btn-icon" title="Show in File Explorer" aria-label="Show {title} in File Explorer" onclick={() => reveal(rel)}>
+  <button
+    class="btn btn-quiet btn-s btn-icon"
+    title={showIn(app.fileManager)}
+    aria-label={showIn(app.fileManager).replace('Show', `Show ${title}`)}
+    onclick={() => reveal(rel)}
+  >
     <Icon name="external" size={15} />
   </button>
   <button

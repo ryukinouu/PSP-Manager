@@ -2630,9 +2630,10 @@ dependencies = [
 
 [[package]]
 name = "psp-manager"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
+ "libc",
  "lzma-rust2",
  "serde",
  "serde_json",

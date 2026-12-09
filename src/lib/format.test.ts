@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { baseName, count, crumbs, formatDate, formatSize, matches, patchable, percent } from './format.ts'
+import { baseName, count, crumbs, formatDate, formatSize, matches, openIn, patchable, percent, showIn } from './format.ts'
 
 test('sizes read well at every scale', () => {
   assert.equal(formatSize(0), '0 KB')
@@ -53,4 +53,15 @@ test('a patch is offered for disc images, and for nothing else', () => {
   assert.ok(!patchable('ISO/notes.iso.txt', ''))
   assert.equal(baseName('ISO/Lumen Drift (USA).iso'), 'Lumen Drift (USA).iso')
   assert.equal(baseName('top.txt'), 'top.txt')
+})
+
+test('the file manager is named as the system names it', () => {
+  assert.equal(showIn('File Explorer'), 'Show in File Explorer')
+  assert.equal(showIn('Finder'), 'Show in Finder')
+  assert.equal(showIn('the file manager'), 'Show in the file manager')
+  assert.equal(showIn(''), 'Show in the file manager')
+  assert.equal(openIn('File Explorer'), 'Open in Explorer')
+  assert.equal(openIn('Finder'), 'Open in Finder')
+  assert.equal(openIn('the file manager'), 'Open in file manager')
+  assert.equal(openIn(''), 'Open in file manager')
 })

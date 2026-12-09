@@ -1,5 +1,6 @@
-//! What the app remembers between runs, in `%APPDATA%\PSP-Manager\settings.json`: the folders
-//! the user opened as memory sticks, and which plugin list each stick was said to use.
+//! What the app remembers between runs, in `settings.json` in its settings folder (see `dir`):
+//! the folders the user opened as memory sticks, and which plugin list each stick was said to
+//! use.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -30,13 +31,26 @@ impl Default for Settings {
     }
 }
 
-/// The settings folder. `PSP_MANAGER_DATA` names another one, for tests.
+/// The settings folder: `%APPDATA%\PSP-Manager` on Windows, `~/Library/Application
+/// Support/PSP-Manager` on macOS, `$XDG_CONFIG_HOME/PSP-Manager` (`~/.config/PSP-Manager`) on
+/// Linux. `PSP_MANAGER_DATA` names another one, for tests.
 pub fn dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("PSP_MANAGER_DATA") {
         return PathBuf::from(dir);
     }
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("PSP-Manager")
+    base(|name| std::env::var_os(name)).unwrap_or_else(std::env::temp_dir).join("PSP-Manager")
+}
+
+/// The folder for programs' settings, from the environment (`var`).
+fn base(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        set("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        set("HOME").map(|home| home.join("Library").join("Application Support"))
+    } else {
+        set("XDG_CONFIG_HOME").filter(|dir| dir.is_absolute()).or_else(|| set("HOME").map(|home| home.join(".config")))
+    }
 }
 
 /// The saved settings; the defaults if there are none or they cannot be read.
@@ -70,5 +84,23 @@ mod tests {
         // A file from a version that knew fewer things, or more.
         assert_eq!(serde_json::from_str::<Settings>("{}").unwrap(), Settings::default());
         assert_eq!(serde_json::from_str::<Settings>(r#"{"folders":["X"],"later":1}"#).unwrap().folders, ["X"]);
+    }
+
+    #[test]
+    fn settings_are_where_the_system_keeps_them() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| value.into());
+        let all = env(&[("APPDATA", "C:\\Users\\me\\AppData\\Roaming"), ("HOME", "/home/me"), ("XDG_CONFIG_HOME", "/home/me/.cfg")]);
+        let home_only = env(&[("HOME", "/home/me"), ("XDG_CONFIG_HOME", "")]);
+        if cfg!(windows) {
+            assert_eq!(base(all), Some(PathBuf::from("C:\\Users\\me\\AppData\\Roaming")));
+            assert_eq!(base(home_only), None);
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(base(all), Some(PathBuf::from("/home/me/Library/Application Support")));
+        } else {
+            assert_eq!(base(all), Some(PathBuf::from("/home/me/.cfg")));
+            assert_eq!(base(home_only), Some(PathBuf::from("/home/me/.config")));
+            assert_eq!(base(env(&[("HOME", "/home/me"), ("XDG_CONFIG_HOME", "relative")])), Some(PathBuf::from("/home/me/.config")));
+        }
+        assert_eq!(base(env(&[])), None);
     }
 }

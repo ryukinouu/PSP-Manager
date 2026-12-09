@@ -1,0 +1,216 @@
+name: Linux and macOS builds
+
+# Builds PSP-Manager for Linux (an AppImage) and macOS (one app for Apple silicon and Intel),
+# runs the tests on both, and for a tag v0.3.0 publishes the two files to the release
+# manage-v0.3.0 in the public ryukinouu/raven-suite-releases, where the Windows program is
+# published by hand (README: Releasing).
+#
+# Only on a tag, or when started by hand (Actions → Run workflow; on a tag that also publishes):
+# this repository is private, and GitHub counts each macOS minute ten times against its quota.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      # A tag v0.3.0 builds version 0.3.0, which package.json, Cargo.toml and tauri.conf.json
+      # have to say too.
+      - name: Version
+        id: version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          cargo="$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          tauri="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          if [ "$cargo" != "$version" ] || [ "$tauri" != "$version" ]; then
+            echo "::error::package.json says $version, Cargo.toml $cargo, tauri.conf.json $tauri."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tagged="${GITHUB_REF_NAME#v}"
+            if ! echo "$tagged" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::Release tags look like v0.3.0, not $GITHUB_REF_NAME."
+              exit 1
+            fi
+            if [ "$tagged" != "$version" ]; then
+              echo "::error::The tag is $GITHUB_REF_NAME, but the app's version is $version."
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux (AppImage)
+    needs: version
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      # What Tauri 2 builds against (WebKitGTK 4.1, GTK 3), and Xvfb to start the app in.
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev libssl-dev \
+            patchelf file xvfb
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: Interface checks and tests
+        run: npm run check && npm test
+      - name: Core tests
+        working-directory: src-tauri
+        run: cargo test
+      - name: AppImage
+        run: npm run bundle
+      # The AppImage starts on an X11 screen with a stand-in memory stick and stays up.
+      - name: The app starts
+        run: |
+          stick="$RUNNER_TEMP/stick"
+          mkdir -p "$stick/PSP/GAME" "$stick/ISO"
+          export APPIMAGE_EXTRACT_AND_RUN=1 PSP_MANAGER_DATA="$RUNNER_TEMP/settings"
+          # shellcheck disable=SC2016 # the inner script expands its own variables
+          xvfb-run -a sh -c '
+            out/PSP-Manager-linux-x86_64.AppImage --stick "$0" > "$RUNNER_TEMP/app.log" 2>&1 &
+            pid=$!
+            sleep 15
+            if ! kill -0 $pid 2>/dev/null; then echo "::error::PSP-Manager ended within 15 seconds."; cat "$RUNNER_TEMP/app.log"; exit 1; fi
+            kill $pid
+          ' "$stick"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          if-no-files-found: error
+          path: out/PSP-Manager-linux-x86_64.AppImage
+
+  macos:
+    name: macOS (Apple silicon and Intel)
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: Core tests
+        working-directory: src-tauri
+        run: cargo test
+      - name: App
+        run: npm run bundle
+      # Both kinds of Mac in the one program, its version, and its (ad hoc) signature, which
+      # lets macOS offer "Open Anyway" for an app from outside the App Store.
+      - name: Check the app
+        run: |
+          app="$(mktemp -d)"
+          ditto -x -k out/PSP-Manager-macos.zip "$app"
+          plist="$app/PSP-Manager.app/Contents/Info.plist"
+          program="$app/PSP-Manager.app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")"
+          archs="$(lipo -archs "$program")"
+          echo "$program: $archs"
+          for arch in x86_64 arm64; do
+            case " $archs " in *" $arch "*) ;; *) echo "::error::The app has no $arch part."; exit 1 ;; esac
+          done
+          got="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+          if [ "$got" != "${{ needs.version.outputs.version }}" ]; then echo "::error::The app says $got."; exit 1; fi
+          codesign --verify --deep --strict "$app/PSP-Manager.app"
+          stick="$RUNNER_TEMP/stick"
+          mkdir -p "$stick/PSP/GAME" "$stick/ISO"
+          PSP_MANAGER_DATA="$RUNNER_TEMP/settings" "$program" --stick "$stick" > "$RUNNER_TEMP/app.log" 2>&1 &
+          pid=$!
+          sleep 15
+          if ! kill -0 $pid 2>/dev/null; then echo "::error::PSP-Manager ended within 15 seconds."; cat "$RUNNER_TEMP/app.log"; exit 1; fi
+          kill $pid
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          if-no-files-found: error
+          path: out/PSP-Manager-macos.zip
+
+  # A tag v0.3.0 puts the two files into manage-v0.3.0 in the public raven-suite-releases, which
+  # is where Raven Suite and people download PSP-Manager from.
+  publish:
+    name: Publish
+    needs: [version, linux, macos]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # The notes are release-notes/v0.3.0.md if there is one, else the tag's message, with the
+      # files' checksums. Lines that link into this private repository are left out.
+      - name: Notes
+        run: |
+          tag="$GITHUB_REF_NAME"
+          git fetch --force origin "refs/tags/$tag:refs/tags/$tag"
+          if [ -f "release-notes/$tag.md" ]; then
+            cp "release-notes/$tag.md" notes.md
+          elif [ "$(git cat-file -t "$tag")" = tag ]; then
+            git tag -l --format='%(contents)' "$tag" | sed '/-----BEGIN/,$d' > notes.md
+          fi
+          [ -s notes.md ] || echo "PSP-Manager ${tag#v}" > notes.md
+          {
+            echo
+            echo '## SHA-256'
+            echo
+            echo '```'
+            (cd dist && sha256sum PSP-Manager-linux-x86_64.AppImage PSP-Manager-macos.zip)
+            echo '```'
+          } >> notes.md
+          grep -v 'github\.com/ryukinouu/PSP-Manager' notes.md > public-notes.md
+      # Into the release if it is there (the Windows program published by hand first), else a
+      # new release, made a pre-release so that Raven Suite, which installs PSP-Manager.exe from
+      # the newest release, does not take one without it: upload the exe and make it a full
+      # release then (README: Releasing).
+      - name: Release in raven-suite-releases
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GH_REPO: ryukinouu/raven-suite-releases
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The RELEASES_TOKEN secret is not set, so this release cannot be published to $GH_REPO."
+            exit 1
+          fi
+          tag="manage-$GITHUB_REF_NAME"
+          files=(dist/PSP-Manager-linux-x86_64.AppImage dist/PSP-Manager-macos.zip)
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            gh release create "$tag" "${files[@]}" --prerelease --title "PSP-Manager $VERSION" --notes-file public-notes.md
+            {
+              echo "manage-$GITHUB_REF_NAME was made as a pre-release, without the Windows program. To finish it:"
+              echo
+              echo '```'
+              echo "gh release upload $tag out/PSP-Manager.exe --repo $GH_REPO"
+              echo "gh release edit $tag --prerelease=false --latest=false --repo $GH_REPO"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

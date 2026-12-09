@@ -4,7 +4,7 @@
 // the interface can be worked on, and its pictures taken, without building the app. A release
 // build leaves it out.
 
-import { invoke as coreInvoke } from '@tauri-apps/api/core'
+import { convertFileSrc, invoke as coreInvoke } from '@tauri-apps/api/core'
 import { listen as coreListen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import type { AppState, Decision, Entry, PatchPlan, Place, Plan, Progress, Scan, Stick, Style } from './types.ts'
@@ -57,8 +57,8 @@ export const onTransfer = (fn: (progress: Progress) => void) => listen<Progress>
 
 export type DropEvent = { type: 'over' | 'leave' } | { type: 'drop'; paths: string[] }
 
-/** Files dragged from File Explorer: `over` while they are above the window, `drop` with their
- *  paths when they are let go, `leave` when they are taken away. */
+/** Files dragged from the file manager: `over` while they are above the window, `drop` with
+ *  their paths when they are let go, `leave` when they are taken away. */
 export const onFileDrop = (fn: (event: DropEvent) => void): Promise<UnlistenFn> =>
   demo
     ? demo.listen<DropEvent>('drop', fn)
@@ -68,7 +68,11 @@ export const onFileDrop = (fn: (event: DropEvent) => void): Promise<UnlistenFn> 
         else fn({ type: 'over' })
       })
 
+/** Where the core answers for pictures: `http://pspimg.localhost/` on Windows, `pspimg://localhost/`
+ *  on Linux and macOS (src-tauri/src/lib.rs). */
+const pictures = demo ? '' : convertFileSrc('', 'pspimg')
+
 /** The address of the picture for something on the stick: a game's icon, a save's, a photo.
  *  `version` changes when the file does, so an old picture is not shown for a new file. */
 export const imageUrl = (root: string, rel: string, version: number) =>
-  demo ? demo.imageUrl(rel) : `http://pspimg.localhost/?root=${encodeURIComponent(root)}&rel=${encodeURIComponent(rel)}&v=${version}`
+  demo ? demo.imageUrl(rel) : `${pictures}?root=${encodeURIComponent(root)}&rel=${encodeURIComponent(rel)}&v=${version}`

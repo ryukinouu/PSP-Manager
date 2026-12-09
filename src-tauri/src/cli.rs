@@ -3,7 +3,8 @@
 //!
 //! - `--stick FOLDER`: use this folder as the memory stick, and look for no other.
 //! - `--drop PATH` (any number): plan these as if they had been dropped on the window.
-//! - `--offscreen`: open the window where it cannot be seen (for automated runs).
+//! - `--offscreen`: open the window where it cannot be seen (for automated runs). Not on Wayland,
+//!   where the desktop places windows and a window cannot place itself.
 
 use std::path::PathBuf;
 

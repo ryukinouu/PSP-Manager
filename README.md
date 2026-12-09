@@ -1,8 +1,9 @@
 # PSP-Manager
 
-A file manager for the PSP, for Windows. It shows what is on the PSP's memory stick as games,
-homebrew, saves, plugins, music, pictures and videos, with their titles and icons, in place of the
-folders File Explorer shows. Drop files on its window and each goes where the PSP looks for it:
+A file manager for the PSP, for Windows, Linux and macOS. It shows what is on the PSP's memory
+stick as games, homebrew, saves, plugins, music, pictures and videos, with their titles and icons,
+in place of the folders a file manager shows. Drop files on its window and each goes where the PSP
+looks for it:
 an ISO to `ISO`, a save to `PSP/SAVEDATA`, a plugin to `SEPLUGINS` and into the plugin list. A
 zip or 7z is opened for you, and a game can be patched (with a fan translation, for example) on
 its way to the PSP or where it is on the PSP.
@@ -14,9 +15,13 @@ Part of Raven Suite (the app called **Manage** in the hub).
 | File | Runs on |
 |---|---|
 | `PSP-Manager.exe` | Windows 10 / 11, 64-bit. One file, nothing to install. It needs WebView2, which is part of Windows 11 and of an up-to-date Windows 10 |
+| `PSP-Manager-linux-x86_64.AppImage` | Linux, 64-bit (x86_64), on X11 or Wayland: Ubuntu 22.04 or newer, Fedora, Debian 12, Mint and the like. One file, nothing to install (see [Linux](#linux)) |
+| `PSP-Manager-macos.zip` | macOS 10.15 or newer, on Apple silicon and Intel Macs: `PSP-Manager.app` (see [macOS](#macos)) |
 
-The program is on the [releases page](https://github.com/ryukinouu/raven-suite-releases/releases)
-(the release named PSP-Manager), and Raven Suite installs it for you.
+The programs are on the [releases page](https://github.com/ryukinouu/raven-suite-releases/releases)
+(the release named PSP-Manager), and on Windows Raven Suite installs it for you. The Linux and
+macOS builds are new in 0.3.0 and have not been tried on a real Linux PC or Mac yet: see
+[Linux and macOS](#linux-and-macos).
 
 ## Using it
 
@@ -24,8 +29,8 @@ The program is on the [releases page](https://github.com/ryukinouu/raven-suite-r
    finds it by itself. A memory stick in a card reader is found too.
 2. Look around: **Games**, **Homebrew**, **Saves**, **Plugins**, **Music**, **Pictures**,
    **Videos**, **Themes**, and **All files** for the plain folders. Each thing can be shown in File
-   Explorer, copied to the computer, or deleted (after a question; a memory stick has no Recycle
-   Bin).
+   Explorer (Finder on a Mac, the file manager on Linux), copied to the computer, or deleted
+   (after a question; a memory stick has no Recycle Bin).
 3. Drop files or folders anywhere on the window, or use **Add to PSP**. PSP-Manager shows a plan:
    what each thing is and where it will go. Nothing is copied until you press **Copy**. In the
    plan, each row can be sent to another folder or left out.
@@ -95,7 +100,7 @@ and what it makes has to be a PSP game still. IPS and UPS patches (made for cart
 cannot reach past the first 16 MB of a file) and patches of xdelta 1 are named as such and not
 applied.
 
-A game or a patch that is inside an archive is unpacked into Windows' temporary folder first,
+A game or a patch that is inside an archive is unpacked into the computer's temporary folder first,
 because a patch reads the game here and there; that needs room for the game on the computer's
 drive, which is checked. A patched game is always a plain ISO, even when the game was a CSO.
 
@@ -119,7 +124,7 @@ is never copied over the PSP's own.
 
 ## What it does to the PSP
 
-- It only reads and writes the memory stick, like File Explorer does. It cannot reach the PSP's
+- It only reads and writes the memory stick, like a file manager does. It cannot reach the PSP's
   internal flash.
 - It shows the plan before a copy and asks before a delete.
 - A file is written beside its destination under another name and moved into place when it is
@@ -136,10 +141,63 @@ is never copied over the PSP's own.
 - A BPS patch is checked against the whole game before it is applied, which takes a while for a
   game on the PSP (the whole game is read over the USB cable).
 - `.dax` and `.jso` games are recognised by their ending; their titles and icons are not read.
-- Nothing is renamed or moved inside the stick; use **Show in File Explorer** for that.
+- Nothing is renamed or moved inside the stick; use **Show in File Explorer** (Finder, the file
+  manager) for that.
 - A memory stick has to have a `PSP` folder to be found (the PSP makes one when it formats a
   stick).
-- Settings are kept in `%APPDATA%\PSP-Manager\settings.json`.
+- Settings are kept in `%APPDATA%\PSP-Manager\settings.json` on Windows,
+  `~/.config/PSP-Manager/settings.json` on Linux (or under `$XDG_CONFIG_HOME`) and
+  `~/Library/Application Support/PSP-Manager/settings.json` on macOS.
+
+## Linux and macOS
+
+New in 0.3.0. Both are built and tested by GitHub's runners (`.github/workflows/release.yml`): the
+tests of the core run on Linux and on a Mac, and each program is started there once. The Linux
+AppImage was also run in a container, on an X11 screen (Xvfb) and on a Wayland desktop (sway, with
+no X11 at all): it drew its window on both, read a stand-in stick (also one with its folders in
+small letters), took files dragged onto it from another program on both, and asked the file
+manager to show a file. **Not tried yet:** a real Linux PC or Mac, a real PSP or memory stick on
+either, a drag from a real file manager, and the folder dialogs. If a drag does nothing, **Add to
+PSP** does the same through a file dialog.
+
+### Linux
+
+1. Make the AppImage a program and start it:
+   `chmod +x PSP-Manager-linux-x86_64.AppImage && ./PSP-Manager-linux-x86_64.AppImage`
+   (or **Properties → Allow executing file as program** in the file manager, then double-click).
+   An AppImage needs FUSE 2: if it does not start, install it (`sudo apt install libfuse2` on
+   Ubuntu 22.04, `libfuse2t64` on 24.04), or start it with `--appimage-extract-and-run`.
+2. Put the PSP in USB mode. The desktop mounts its memory stick (under `/media/<you>` or
+   `/run/media/<you>`), and PSP-Manager finds it there by itself; one mounted under `/mnt` is found
+   too. It reads the system's list of mounted volumes (`/proc/self/mounts`) and only looks at
+   drives, never at network shares.
+3. **Show in the file manager** asks the desktop's file manager (Files, Dolphin, Nemo, Caja,
+   Thunar...) to show the file, through `org.freedesktop.FileManager1`; where none answers, the
+   folder is opened with `xdg-open`.
+
+It runs on X11 and on Wayland, whichever the desktop uses (GTK chooses; `GDK_BACKEND` overrides
+it). WebKitGTK's DMA-BUF drawing is switched off, because it leaves the window blank on some
+systems (NVIDIA's driver, virtual machines, some Wayland desktops); with NVIDIA's own driver its
+compositing is switched off too. Each can be turned back on: start it with
+`WEBKIT_DISABLE_DMABUF_RENDERER=0` or `WEBKIT_DISABLE_COMPOSITING_MODE=0`. The AppImage brings
+WebKitGTK and GTK with it, but not the Wayland and graphics libraries, which have to be the
+system's own.
+
+A FAT memory stick may show its folders in small letters on Linux (`psp`, `iso`, `seplugins`):
+PSP-Manager finds them in any capitals, and makes new ones the way the PSP names them.
+
+### macOS
+
+1. Unzip `PSP-Manager-macos.zip` and move `PSP-Manager.app` to **Applications**.
+2. The app is not from the App Store and is not notarized, so the first time macOS refuses to open
+   it. Open it once, close the message, then go to **System Settings → Privacy & Security**, and
+   by "PSP-Manager was blocked" press **Open Anyway** (and confirm). After that it opens like any
+   app.
+3. Put the PSP in USB mode: its memory stick appears in Finder and in `/Volumes`, and PSP-Manager
+   finds it there by itself. The first time, macOS asks whether PSP-Manager may use files on a
+   removable volume: allow it.
+
+**Show in Finder** opens the folder, or shows the file selected in its folder.
 
 ## Building and testing
 
@@ -151,10 +209,16 @@ npm run check && npm test                 # types, interface tests
 (cd src-tauri && cargo test)              # the core: formats, recognising, archives, patches, plugin lists, copying
 npm run tauri dev                         # the app with live reload
 npm run dev                               # the interface alone in a browser, with sample data
-npm run exe                               # out/PSP-Manager.exe
-npm run e2e                               # the built program from end to end, on a stand-in stick
+npm run exe                               # out/PSP-Manager.exe (on Windows)
+npm run bundle                            # out/PSP-Manager-linux-x86_64.AppImage on Linux, out/PSP-Manager-macos.zip on a Mac
+npm run e2e                               # the built Windows program from end to end, on a stand-in stick
 npm run shots                             # retake this page's pictures
 ```
+
+On Linux the build needs WebKitGTK 4.1 and GTK 3 with their headers (Debian and Ubuntu:
+`libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libxdo-dev libssl-dev patchelf file`); the
+Linux job in `.github/workflows/release.yml` installs them. A Mac needs the Xcode command line
+tools and Rust's two Mac targets (`rustup target add aarch64-apple-darwin x86_64-apple-darwin`).
 
 No PSP is needed for any of these. The tests use made-up files only (`src-tauri/src/testkit.rs`),
 and 7z archives and patches that 7-Zip, xdelta3 and MakePPF made of made-up files
@@ -172,7 +236,8 @@ after each step. Two things it cannot do, which are for a person to try: draggin
 Explorer (the drop is handed to the window directly) and the folder dialogs.
 
 `--stick FOLDER` uses a folder as the memory stick and looks for no other; `--drop PATH` plans a
-path as if it had been dropped; `--offscreen` keeps the window off the screen.
+path as if it had been dropped (a path, or a `file://` address); `--offscreen` keeps the window
+off the screen (not on Wayland, where the desktop places windows).
 
 ## How it is made
 
@@ -186,14 +251,32 @@ Tauri 2 (Rust) with a Svelte 5 interface, in Raven Suite's look (`src/theme.css`
 | `patch.rs`, `patch/` | Patches: xdelta (`vcdiff.rs`, with xdelta3's ways of packing in `xz.rs`, `djw.rs`, `fgk.rs`), BPS (`bps.rs`) and PPF (`ppf.rs`) |
 | `transfer.rs` | The plan, and the copy with its progress, patching on the way |
 | `plugins.rs` | The plugin lists |
-| `library.rs`, `stick.rs` | What is on a stick; finding sticks; paths that cannot leave the stick |
+| `library.rs`, `stick.rs` | What is on a stick; finding sticks; paths that cannot leave the stick, and names found in any capitals |
+| `win.rs`, `unix.rs`, `mounts.rs` | What differs by system: drives and volumes, the room on them, showing a file in File Explorer, Finder or the Linux file manager; where Linux and macOS mount volumes |
 | `core.rs`, `commands.rs`, `lib.rs` | The app's state, what the window can ask of it, and startup |
 | `src/lib/*.svelte`, `store.svelte.ts` | The window: pages, the plan, the progress bar |
 | `src/lib/demo.ts` | A stand-in for the core with sample data, for the browser preview and the pictures |
 | `tools/make_icon.py` | The app's icon: its tile in the hub |
 
-A release is `PSP-Manager.exe` in the public `ryukinouu/raven-suite-releases`, tagged
-`manage-vX.Y.Z`, with the notes from `release-notes/`.
+## Releasing
+
+A release is `PSP-Manager.exe`, `PSP-Manager-linux-x86_64.AppImage` and `PSP-Manager-macos.zip`
+in the public `ryukinouu/raven-suite-releases`, tagged `manage-vX.Y.Z`, with the notes from
+`release-notes/`.
+
+1. Publish the Windows program by hand, as before:
+   `gh release create manage-vX.Y.Z out/PSP-Manager.exe --repo ryukinouu/raven-suite-releases --title "PSP-Manager X.Y.Z" --notes-file release-notes/vX.Y.Z.md --latest=false`
+2. Push the tag `vX.Y.Z` to this repository. `.github/workflows/release.yml` checks that the tag
+   is the version in `package.json`, `Cargo.toml` and `tauri.conf.json`, builds and tests the
+   Linux and macOS programs, and uploads them into that release. It runs only for a tag, or when
+   started by hand in Actions (which builds without publishing unless it is started on a tag).
+   If the release is not there yet, it makes it as a pre-release, so that Raven Suite does not
+   take a release without the Windows program: upload the exe and make it a full release then
+   (`gh release edit manage-vX.Y.Z --prerelease=false --latest=false --repo ryukinouu/raven-suite-releases`).
+
+Publishing needs the secret `RELEASES_TOKEN` in this repository (Settings → Secrets and variables
+→ Actions): a token that may write releases in `ryukinouu/raven-suite-releases` (a fine-grained
+token for that repository with **Contents: Read and write**, as PSP-Projector uses).
 
 ## License
 
