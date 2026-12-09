@@ -18,17 +18,36 @@ fn bad(what: &str) -> io::Error {
 /// A disc that bytes can be read from, wherever they are in the image file.
 pub trait Disc {
     fn read_at(&mut self, offset: u64, len: u64) -> io::Result<Vec<u8>>;
+    /// How many bytes the disc has.
+    fn size(&self) -> u64;
 }
 
 /// A plain ISO: the disc's bytes as they are.
-struct Plain<R>(R);
+struct Plain<R> {
+    file: R,
+    size: u64,
+}
+
+impl<R: Read + Seek> Plain<R> {
+    fn open(mut file: R) -> io::Result<Self> {
+        let size = file.seek(SeekFrom::End(0))?;
+        Ok(Plain { file, size })
+    }
+}
 
 impl<R: Read + Seek> Disc for Plain<R> {
     fn read_at(&mut self, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+        if offset.checked_add(len).is_none_or(|end| end > self.size) {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "past the end of the disc"));
+        }
         let mut bytes = vec![0u8; len as usize];
-        self.0.seek(SeekFrom::Start(offset))?;
-        self.0.read_exact(&mut bytes)?;
+        self.file.seek(SeekFrom::Start(offset))?;
+        self.file.read_exact(&mut bytes)?;
         Ok(bytes)
+    }
+
+    fn size(&self) -> u64 {
+        self.size
     }
 }
 
@@ -113,6 +132,10 @@ impl<R: Read + Seek> Disc for Packed<R> {
         }
         Ok(out)
     }
+
+    fn size(&self) -> u64 {
+        self.size
+    }
 }
 
 /// Unpacks one LZ4 block of a ZSO until `size` bytes are out. The block's packed length is not
@@ -159,14 +182,14 @@ fn lz4_block(src: &[u8], size: usize) -> Option<Vec<u8>> {
 }
 
 /// Opens a disc image: CSO and ZSO by their first four bytes, anything else as a plain ISO.
-pub fn open(path: &Path) -> io::Result<Box<dyn Disc>> {
+pub fn open(path: &Path) -> io::Result<Box<dyn Disc + Send>> {
     let mut file = File::open(path)?;
     let mut magic = [0u8; 4];
     let read = file.read(&mut magic)?;
     Ok(match &magic[..read] {
         b"CISO" => Box::new(Packed::open(file, Packing::Deflate)?),
         b"ZISO" => Box::new(Packed::open(file, Packing::Lz4)?),
-        _ => Box::new(Plain(file)),
+        _ => Box::new(Plain::open(file)?),
     })
 }
 
@@ -257,7 +280,7 @@ pub fn inspect_head(head: Vec<u8>) -> Option<DiscInfo> {
     let mut disc: Box<dyn Disc> = match file.get_ref().get(..4)? {
         b"CISO" => Box::new(Packed::open(file, Packing::Deflate).ok()?),
         b"ZISO" => Box::new(Packed::open(file, Packing::Lz4).ok()?),
-        _ => Box::new(Plain(file)),
+        _ => Box::new(Plain::open(file).ok()?),
     };
     inspect(disc.as_mut()).ok()
 }

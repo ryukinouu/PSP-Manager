@@ -37,6 +37,17 @@ export function crumbs(rel: string): { name: string; rel: string }[] {
   return parts.map((name, i) => ({ name, rel: parts.slice(0, i + 1).join('/') }))
 }
 
+/** Whether a patch can be applied to a game on the stick: to a disc image the app reads, not to
+ *  a PS1 or PlayStation Store game (a folder) or a film. */
+export function patchable(rel: string, tag: string): boolean {
+  return /\.(iso|cso|zso)$/i.test(rel) && tag !== 'FILM'
+}
+
+/** The last part of a path inside the stick: `ISO/Game.iso` gives `Game.iso`. */
+export function baseName(rel: string): string {
+  return rel.slice(rel.lastIndexOf('/') + 1)
+}
+
 /** Whether `text` has every word of `query`, capitals aside. An empty query matches all. */
 export function matches(query: string, ...text: string[]): boolean {
   const hay = text.join(' ').toLowerCase()

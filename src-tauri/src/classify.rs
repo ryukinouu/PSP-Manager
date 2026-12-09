@@ -8,7 +8,8 @@
 //! | `.prx`, or a folder of them            | `SEPLUGINS/`, and the plugin list     |
 //! | music, pictures, videos                | `MUSIC/`, `PICTURE/`, `VIDEO/`        |
 //! | `.ptf`, `.ctf`                         | `PSP/THEME/`                          |
-//! | `.zip`                                 | whatever is recognised inside it      |
+//! | `.zip`, `.7z`                          | whatever is recognised inside it      |
+//! | `.xdelta`, `.bps`, `.ppf` (a patch)    | nowhere: it is offered for the games  |
 //!
 //! A folder that is none of these is looked into, so a download with a `PSP/GAME/...` or
 //! `seplugins/...` layout lands in the right places too.
@@ -18,10 +19,11 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::disc;
+use crate::patch;
 use crate::pbp;
 use crate::plugins;
 use crate::sfo::Sfo;
-use crate::source::{head, split_name, Node, Src};
+use crate::source::{head, split_name, Node, Problem, Src};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -37,6 +39,8 @@ pub enum Kind {
     Picture,
     Video,
     Theme,
+    /// A patch for a game's disc image. It is not copied: it is applied to a game.
+    Patch,
     Unknown,
 }
 
@@ -55,6 +59,7 @@ impl Kind {
             Kind::Picture => "Pictures",
             Kind::Video => "Video",
             Kind::Theme => "Theme",
+            Kind::Patch => "Patch",
             Kind::Unknown => "Not recognised",
         }
     }
@@ -83,6 +88,8 @@ pub struct Found {
     pub note: Option<String>,
     /// The dropped thing itself on this computer, if it can be copied as it is instead.
     pub raw: Option<PathBuf>,
+    /// For a patch: where its bytes are, and how many.
+    pub patch: Option<(Src, u64)>,
 }
 
 const DISCS: [&str; 5] = ["iso", "cso", "zso", "dax", "jso"];
@@ -174,6 +181,7 @@ fn unknown(node: &Node, note: &str) -> Found {
         plugins: Vec::new(),
         note: (!note.is_empty()).then(|| note.to_string()),
         raw: node.path.clone(),
+        patch: None,
     }
 }
 
@@ -217,6 +225,7 @@ fn app(node: &Node, eboot: &Node) -> Found {
         target,
         plugins: Vec::new(),
         raw: node.path.clone(),
+        patch: None,
     }
 }
 
@@ -238,6 +247,7 @@ fn save(node: &Node, param: &Node) -> Option<Found> {
         target,
         plugins: Vec::new(),
         raw: node.path.clone(),
+        patch: None,
     })
 }
 
@@ -260,7 +270,7 @@ fn plugin_folder(node: &Node) -> Found {
         [one] => one.rsplit('/').next().unwrap_or(one).to_string(),
         many => format!("{} ({} plugins)", node.name, many.len()),
     };
-    Found { kind: Kind::Plugin, name, folder: "SEPLUGINS".into(), target: "SEPLUGINS".into(), ops, plugins: listed, note: None, raw: node.path.clone() }
+    Found { kind: Kind::Plugin, name, folder: "SEPLUGINS".into(), target: "SEPLUGINS".into(), ops, plugins: listed, note: None, raw: node.path.clone(), patch: None }
 }
 
 /// What a folder holds, if it holds one kind of media and nothing else that matters.
@@ -299,7 +309,7 @@ fn media_folder(node: &Node, kind: Kind, base: &'static str) -> Found {
         let ext = split_name(name).1;
         media(&ext).is_some() || (kind == Kind::Video && ext == "thm")
     };
-    Found { kind, name: node.name.clone(), folder: base.into(), ops: ops_under(node, &target, keep), target, plugins: Vec::new(), note: None, raw: node.path.clone() }
+    Found { kind, name: node.name.clone(), folder: base.into(), ops: ops_under(node, &target, keep), target, plugins: Vec::new(), note: None, raw: node.path.clone(), patch: None }
 }
 
 /// One file by its extension and, where it matters, by what is in it. `None` for a file that
@@ -310,7 +320,7 @@ fn file(node: &Node) -> Option<Found> {
     let one = |kind: Kind, folder: &str, file_name: &str, name: String, note: Option<String>| {
         let dest = clean_path(&format!("{folder}/{file_name}"));
         let plugins = if kind == Kind::Plugin { vec![dest.clone()] } else { Vec::new() };
-        Found { kind, name, folder: folder.into(), target: dest.clone(), ops: vec![Op { src: src.clone(), dest, size: node.size }], plugins, note, raw: node.path.clone() }
+        Found { kind, name, folder: folder.into(), target: dest.clone(), ops: vec![Op { src: src.clone(), dest, size: node.size }], plugins, note, raw: node.path.clone(), patch: None }
     };
     if is_disc(&ext) {
         // The rarer formats cannot be looked into. An image inside an archive is known by its
@@ -318,7 +328,7 @@ fn file(node: &Node) -> Option<Found> {
         let readable = matches!(ext.as_str(), "iso" | "cso" | "zso");
         let looked = match &src {
             Src::File(path) if readable => Some(disc::inspect_file(path)),
-            Src::Zip { .. } if readable => disc::inspect_head(head(&src, DISC_HEAD)).map(Some),
+            Src::Zip { .. } | Src::SevenZ { .. } if readable => disc::inspect_head(head(&src, DISC_HEAD)).map(Some),
             _ => None,
         };
         return Some(match looked {
@@ -355,10 +365,31 @@ fn file(node: &Node) -> Option<Found> {
     if is_theme(&ext) {
         return Some(one(Kind::Theme, "PSP/THEME", &node.name, node.name.clone(), None));
     }
-    if matches!(ext.as_str(), "rar" | "7z") {
-        return Some(unknown(node, "Unpack this archive first, then drop its folder here."));
+    if patch::is_patch_name(&ext) {
+        // By what is in it, not by its name alone: other things are called .delta and .ppf too.
+        let start = head(&src, patch::SNIFF);
+        // Behind a large file in a 7z archive, its first bytes cannot be had without unpacking
+        // that file. Then it is taken by its name, and looked at when it is used.
+        let unseen = start.is_empty() && node.size > 0 && matches!(src, Src::SevenZ { .. }) && matches!(ext.as_str(), "xdelta" | "xdelta3" | "vcdiff" | "bps" | "ppf");
+        return match patch::sniff(&start) {
+            Err(None) if !unseen => None,
+            Err(Some(why)) => Some(unknown(node, &why)),
+            _ => Some(Found { kind: Kind::Patch, name: node.name.clone(), folder: String::new(), target: String::new(), ops: Vec::new(), plugins: Vec::new(), note: None, raw: node.path.clone(), patch: Some((src, node.size)) }),
+        };
+    }
+    if ext == "rar" {
+        return Some(unknown(node, "This app does not open RAR archives. Unpack it first, then drop its folder here."));
     }
     None
+}
+
+/// Why an archive is not looked into, for the user.
+fn archive_note(problem: &Problem) -> String {
+    match problem {
+        Problem::Password => "This archive needs a password. Unpack it first, then drop its folder here.".into(),
+        Problem::Method(name) => format!("This archive is packed in a way this app cannot unpack ({name}). Unpack it first, then drop its folder here."),
+        Problem::Damaged => "This archive could not be opened. It may be damaged, or not complete.".into(),
+    }
 }
 
 fn walk(node: &Node, depth: usize, out: &mut Vec<Found>, rest: &mut Vec<String>) {
@@ -367,11 +398,15 @@ fn walk(node: &Node, depth: usize, out: &mut Vec<Found>, rest: &mut Vec<String>)
         return;
     }
     if !node.folder {
-        if let (Some(Src::File(path)), "zip") = (&node.src, split_name(&node.name).1.as_str()) {
+        let opened = match &node.src {
+            Some(Src::File(path)) => Node::from_archive(path, &split_name(&node.name).1),
+            _ => None,
+        };
+        if let Some(opened) = opened {
             // What is recognised inside is taken out of the archive; the archive itself and
             // the rest of what is in it (a readme, a cover) are not copied.
             let before = out.len();
-            match Node::from_zip(path) {
+            match opened {
                 Ok(inside) => {
                     let mut left = Vec::new();
                     walk(&inside, depth + 1, out, &mut left);
@@ -384,7 +419,7 @@ fn walk(node: &Node, depth: usize, out: &mut Vec<Found>, rest: &mut Vec<String>)
                         found.note.get_or_insert_with(|| note.clone());
                     }
                 }
-                Err(_) => out.push(unknown(node, "This archive could not be opened.")),
+                Err(problem) => out.push(unknown(node, &archive_note(&problem))),
             }
             if out.len() == before {
                 out.push(unknown(node, "Nothing in this archive was recognised."));
@@ -469,7 +504,8 @@ pub fn classify(node: &Node) -> Vec<Found> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::{iso, pbp, put, scratch, sfo, zip, PNG};
+    use crate::fixtures::{self, fixture};
+    use crate::testkit::{iso, pbp, put, scratch, sevenz, sfo, zip, PNG};
     use std::path::Path;
 
     fn drop(path: &Path) -> Vec<Found> {
@@ -674,6 +710,133 @@ mod tests {
             assert_eq!((found.len(), found[0].kind), (1, Kind::Unknown), "{name}");
             assert!(found[0].note.is_some() && found[0].raw.is_some(), "{name}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_7z_archive_is_looked_into_like_a_zip() {
+        let dir = scratch("classify-7z");
+        // As 7-Zip packs a game when asked for nothing: one stream for the game and what
+        // lies beside it.
+        std::fs::copy(fixture("7z/solid-lzma2.7z"), dir.join("Lumen Drift (USA).7z")).unwrap();
+        let game = drop(&dir.join("Lumen Drift (USA).7z"));
+        assert_eq!((game.len(), game[0].kind, game[0].name.as_str()), (1, Kind::Game, "Lumen Drift"));
+        assert_eq!(dests(&game[0]), ["ISO/Lumen Drift (USA).iso"]);
+        assert_eq!(game[0].ops[0].size, fixtures::game().len() as u64);
+        assert!(matches!(game[0].ops[0].src, Src::SevenZ { .. }) && game[0].raw.is_none());
+        assert_eq!(game[0].note.as_deref(), Some("Unpacked from Lumen Drift (USA).7z; 2 other files in it are not copied"));
+
+        // An app in its folder, with an empty folder and an empty file in it.
+        std::fs::copy(fixture("7z/tool.7z"), dir.join("tool.7z")).unwrap();
+        let tool = drop(&dir.join("tool.7z"));
+        assert_eq!((tool.len(), tool[0].kind, tool[0].name.as_str(), tool[0].target.as_str()), (1, Kind::Homebrew, "Tiny Tool", "PSP/GAME/Tool"));
+        assert!(dests(&tool[0]).contains(&"PSP/GAME/Tool/EBOOT.PBP") && dests(&tool[0]).contains(&"PSP/GAME/Tool/data/empty.txt"));
+
+        // A download laid out like a stick; a disc that is no PSP game is not taken for one.
+        let app = app_pbp("Seven Tool", "MG", "");
+        sevenz(&dir.join("bundle.7z"), &[("bundle/PSP/GAME/Inner/EBOOT.PBP", &app), ("bundle/seplugins/x.prx", b"1"), ("bundle/ISO/other.iso", &iso(None, false))], true);
+        let bundle = drop(&dir.join("bundle.7z"));
+        let kinds: Vec<(Kind, &str)> = bundle.iter().map(|f| (f.kind, f.target.as_str())).collect();
+        assert_eq!(kinds, [(Kind::Homebrew, "PSP/GAME/Inner"), (Kind::Plugin, "SEPLUGINS"), (Kind::Unknown, "")]);
+        // A path that leads out of the folder an archive is unpacked into is left out.
+        sevenz(&dir.join("sly.7z"), &[("../../outside.prx", b"1"), ("C:/Windows/evil.prx", b"1"), ("fine.prx", b"1")], false);
+        let sly = drop(&dir.join("sly.7z"));
+        assert_eq!((sly.len(), dests(&sly[0])), (1, vec!["SEPLUGINS/fine.prx"]));
+
+        // What cannot be opened says why, and what to do about it.
+        std::fs::copy(fixture("7z/password.7z"), dir.join("locked.7z")).unwrap();
+        std::fs::copy(fixture("7z/password-names.7z"), dir.join("locked names.7z")).unwrap();
+        let whole = std::fs::read(fixture("7z/solid-lzma2.7z")).unwrap();
+        put(&dir, "half.7z", &whole[..whole.len() / 2]);
+        put(&dir, "not.7z", b"not an archive at all");
+        sevenz(&dir.join("papers.7z"), &[("a.docx", b"1")], true);
+        put(&dir, "pack.rar", b"Rar!");
+        let password = "This archive needs a password. Unpack it first, then drop its folder here.";
+        let damaged = "This archive could not be opened. It may be damaged, or not complete.";
+        for (name, note) in [
+            ("locked.7z", password),
+            ("locked names.7z", password),
+            ("half.7z", damaged),
+            ("not.7z", damaged),
+            ("papers.7z", "Nothing in this archive was recognised."),
+            ("pack.rar", "This app does not open RAR archives. Unpack it first, then drop its folder here."),
+        ] {
+            let found = drop(&dir.join(name));
+            assert_eq!((found.len(), found[0].kind, found[0].note.as_deref(), found[0].raw.is_some()), (1, Kind::Unknown, Some(note), true), "{name}");
+        }
+        // A zip whose files need a password says the same.
+        let mut locked = Vec::new();
+        zip(&dir.join("plain.zip"), &[("x.prx", b"1")]);
+        for (at, byte) in std::fs::read(dir.join("plain.zip")).unwrap().into_iter().enumerate() {
+            locked.push(byte);
+            // The mark for "locked" is the first bit after a file's header: in front of the
+            // file, and in the list at the archive's end.
+            let ends = |mark: &[u8], flags: usize| at >= flags && locked[..at + 4 - flags].ends_with(mark);
+            if ends(b"PK\x03\x04", 6) || ends(b"PK\x01\x02", 8) {
+                *locked.last_mut().unwrap() |= 1;
+            }
+        }
+        put(&dir, "locked.zip", &locked);
+        assert_eq!(drop(&dir.join("locked.zip"))[0].note.as_deref(), Some(password));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn patches_are_known_by_what_is_in_them() {
+        let dir = scratch("classify-patch");
+        let xdelta = fixtures::read("patch/default.xdelta");
+        put(&dir, "English v1.0.xdelta", &xdelta);
+        put(&dir, "english.VCDIFF", &xdelta);
+        put(&dir, "english.ppf", &fixtures::read("patch/plain.ppf"));
+        use crate::patch::bps::make::{patch as bps, Do};
+        put(&dir, "English.BPS", &bps(b"abc", b"abcd", &[Do::Same(3), Do::New(b"d".to_vec())], b""));
+        for name in ["English v1.0.xdelta", "english.VCDIFF", "english.ppf", "English.BPS"] {
+            let found = drop(&dir.join(name));
+            assert_eq!((found.len(), found[0].kind, found[0].name.as_str(), found[0].ops.len()), (1, Kind::Patch, name, 0), "{name}");
+            let size = std::fs::metadata(dir.join(name)).unwrap().len();
+            assert_eq!(found[0].patch, Some((Src::File(dir.join(name)), size)), "{name}");
+            assert!(found[0].raw.is_some() && found[0].folder.is_empty());
+        }
+        // The kinds this app does not apply are named, so the user knows what to look for.
+        for (name, start, said) in [
+            ("old.ips", &b"PATCH\0\0\x10\0\x01\xffEOF"[..], "This is an IPS patch (a kind made for cartridge games), which this app cannot apply. It applies xdelta, BPS and PPF patches."),
+            ("old.ups", b"UPS1 and more", "This is a UPS patch (a kind made for cartridge games), which this app cannot apply. It applies xdelta, BPS and PPF patches."),
+            ("older.xdelta", b"%XDZ004% and more", "This is a patch made with xdelta 1 (before 2007), which this app cannot apply. It applies xdelta, BPS and PPF patches."),
+        ] {
+            put(&dir, name, start);
+            let found = drop(&dir.join(name));
+            assert_eq!((found.len(), found[0].kind, found[0].note.as_deref(), found[0].patch.is_none()), (1, Kind::Unknown, Some(said), true), "{name}");
+        }
+        // Other things have these names too: they are nothing the PSP uses.
+        put(&dir, "notes.delta", b"a list of changes, in words");
+        put(&dir, "empty.ppf", b"");
+        for name in ["notes.delta", "empty.ppf"] {
+            let found = drop(&dir.join(name));
+            assert_eq!((found.len(), found[0].kind, found[0].note.as_deref()), (1, Kind::Unknown, None), "{name}");
+        }
+
+        // A patch as it is downloaded: in an archive, with a readme and a picture of the game.
+        zip(&dir.join("English Patch.zip"), &[("English Patch/readme.txt", b"1"), ("English Patch/english.xdelta", &xdelta), ("English Patch/title.png", PNG)]);
+        sevenz(&dir.join("English Patch.7z"), &[("readme.txt", b"1"), ("english.xdelta", &xdelta)], true);
+        for (name, others) in [("English Patch.zip", "2 other files in it are"), ("English Patch.7z", "1 other file in it is")] {
+            let found = drop(&dir.join(name));
+            assert_eq!((found.len(), found[0].kind, found[0].name.as_str()), (1, Kind::Patch, "english.xdelta"), "{name}");
+            assert_eq!(found[0].note, Some(format!("Unpacked from {name}; {others} not copied")));
+            assert_eq!(found[0].patch.as_ref().map(|(_, size)| *size), Some(xdelta.len() as u64));
+        }
+        // A folder with the game and its patch: both are found.
+        put(&dir, "Both/game.iso", &fixtures::game());
+        put(&dir, "Both/english.xdelta", &xdelta);
+        let kinds: Vec<Kind> = drop(&dir.join("Both")).iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, [Kind::Patch, Kind::Game]);
+
+        // Behind a large game in an archive packed as one stream, a patch's first bytes
+        // cannot be had cheaply: it is taken by its name, and looked at when it is applied.
+        let mut large = fixtures::game();
+        large.extend(fixtures::noise(9, 4 * 1024 * 1024));
+        sevenz(&dir.join("far.7z"), &[("game.iso", &large), ("english.xdelta", &xdelta), ("notes.delta", b"words")], true);
+        let far: Vec<(Kind, String)> = drop(&dir.join("far.7z")).into_iter().map(|f| (f.kind, f.name)).collect();
+        assert_eq!(far, [(Kind::Game, "Lumen Drift".to_string()), (Kind::Patch, "english.xdelta".to_string())]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

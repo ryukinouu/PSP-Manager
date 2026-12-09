@@ -8,7 +8,14 @@
 
 use std::path::PathBuf;
 
-use crate::testkit::{cso, iso, pbp, picture, put, sfo, zip, zso};
+use crate::patch::ppf::make::ppf3;
+use crate::patch::vcdiff::simple;
+use crate::testkit::{cso, iso, pbp, picture, put, sevenz, sfo, zip, zso};
+
+/// Where a game's title is written in its image.
+fn title_at(image: &[u8], title: &str) -> usize {
+    image.windows(title.len()).position(|bytes| bytes == title.as_bytes()).expect("the title is in the image")
+}
 
 fn icon(hue: u8) -> Vec<u8> {
     picture(144, 80, [hue, 200 - hue / 2, 255 - hue], [hue / 3, 40, 90])
@@ -80,4 +87,24 @@ fn stand_in() {
     put(&downloads, "BeatBox/EBOOT.PBP", &pbp(&sfo(&[("TITLE", "Beat Box"), ("CATEGORY", "MG")], &[]), Some(&icon(100))));
     put(&downloads, "BeatBox/sounds/kick.wav", &[10u8; 12_000]);
     put(&downloads, "Old Game.rar", b"Rar!\x1a\x07\x00");
+
+    // A game in a 7z archive, packed as one stream with what lies beside it.
+    sevenz(
+        &downloads.join("Paper Kingdoms (USA).7z"),
+        &[("Paper Kingdoms (USA).iso", &game("Paper Kingdoms", "ULUS10336", 60)), ("readme.txt", b"about this game"), ("cover.jpg", b"a cover")],
+        true,
+    );
+    // A game and the patch that translates it: an xdelta patch, which says what it has to make.
+    let japanese = game("Hoshi no Michi", "ULJM05500", 90);
+    let title = title_at(&japanese, "Hoshi no Michi");
+    put(&downloads, "Hoshi no Michi (Japan).iso", &japanese);
+    put(&downloads, "Star Road English v1.0.xdelta", &simple(&japanese, title, b"Star Road\0\0\0\0\0", title + 14));
+    // A patch for a game that is on the stick, as an archive with a readme: a PPF patch that
+    // carries a piece of the game and what each of its changes replaces.
+    let amber = game("Amber Quest", "ULES01432", 120);
+    let title = title_at(&amber, "Amber Quest") as u64;
+    let hard = ppf3(&amber, &[(title, b"Ember".to_vec(), b"Amber".to_vec())], true, true, None);
+    zip(&downloads.join("Ember Quest 1.1.zip"), &[("Ember Quest/ember quest.ppf", &hard), ("Ember Quest/readme.txt", b"apply to Amber Quest (Europe)")]);
+    // One for another game: it does not fit.
+    put(&downloads, "Other Game.xdelta", &simple(&game("Other Game", "ULUS00000", 30), 40_000, b"changed", 40_007));
 }

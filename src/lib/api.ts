@@ -7,7 +7,7 @@
 import { invoke as coreInvoke } from '@tauri-apps/api/core'
 import { listen as coreListen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
-import type { AppState, Decision, Entry, Place, Plan, Progress, Scan, Stick, Style } from './types.ts'
+import type { AppState, Decision, Entry, PatchPlan, Place, Plan, Progress, Scan, Stick, Style } from './types.ts'
 
 const demo = import.meta.env.DEV && !('__TAURI_INTERNALS__' in window) ? await import('./demo.ts') : null
 
@@ -32,6 +32,13 @@ export const takeDrops = () => invoke<string[]>('take_drops')
 /** What each dropped thing is and where it would go. `here`: the folder open in the Files page. */
 export const planAdd = (root: string, paths: string[], here: string | null) => invoke<Plan>('plan_add', { root, paths, here })
 export const startAdd = (root: string, plan: number, decisions: Decision[]) => invoke<void>('start_add', { root, plan, decisions })
+/** Asks for the patch to apply to a game on the PSP; null if the user closed the dialog. */
+export const pickPatch = () => invoke<string | null>('pick_patch')
+/** Whether the patch at `path` (or one inside that archive) fits the game, and what applying it
+ *  would make. Nothing is written yet. */
+export const planPatch = (root: string, rel: string, path: string) => invoke<PatchPlan>('plan_patch', { root, rel, path })
+/** Patches the game. `replace`: the unpatched game is deleted once the patched one is complete. */
+export const startPatch = (root: string, plan: number, patch: number, replace: boolean) => invoke<void>('start_patch', { root, plan, patch, replace })
 /** Asks where to, then copies from the PSP to the computer. False if the user closed the dialog. */
 export const copyOut = (root: string, rels: string[]) => invoke<boolean>('copy_out', { root, rels })
 export const cancelTransfer = () => invoke<void>('cancel_transfer')

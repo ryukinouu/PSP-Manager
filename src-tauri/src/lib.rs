@@ -7,15 +7,19 @@ mod commands;
 pub mod core;
 pub mod disc;
 pub mod library;
+pub mod patch;
 pub mod pbp;
 pub mod plugins;
 pub mod settings;
+pub mod sevenz;
 pub mod sfo;
 pub mod source;
 pub mod stick;
 pub mod transfer;
 pub mod win;
 
+#[cfg(test)]
+mod fixtures;
 #[cfg(test)]
 mod standin;
 #[cfg(test)]
@@ -139,6 +143,9 @@ pub fn run() {
             commands::take_drops,
             commands::plan_add,
             commands::start_add,
+            commands::pick_patch,
+            commands::plan_patch,
+            commands::start_patch,
             commands::copy_out,
             commands::cancel_transfer,
             commands::delete_items,

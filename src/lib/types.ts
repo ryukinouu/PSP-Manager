@@ -101,7 +101,24 @@ export type Kind =
   | 'picture'
   | 'video'
   | 'theme'
+  | 'patch'
   | 'unknown'
+
+/** What is known of whether a patch is for a game before it is applied: it was tried and fits;
+ *  it could not be tried yet (the game or the patch is inside an archive) and is tried when it
+ *  is applied; or it brings nothing to check it by. */
+export type Fit = 'fits' | 'untried' | 'unchecked'
+
+/** A patch that was dropped with a game and can be applied to it on the way to the PSP. */
+export interface PatchChoice {
+  id: number
+  name: string
+  /** How large the patched game is. */
+  size: number
+  /** The patched game replaces a file that is on the PSP. */
+  replaces: boolean
+  fit: Fit
+}
 
 /** One row of the plan for a drop. */
 export interface PlanItem {
@@ -121,6 +138,10 @@ export interface PlanItem {
   movable: boolean
   place: Place | null
   skip: boolean
+  /** For a game: the patches that can be applied to it, and the one applied unless the user
+   *  says otherwise. */
+  patches: PatchChoice[]
+  patch: number | null
 }
 
 export interface Plan {
@@ -137,18 +158,47 @@ export interface Decision {
   skip: boolean
   folder: string | null
   place: Place | null
+  /** The patch to apply to a game on the way (one of its row's `patches`), if any. */
+  patch: number | null
+}
+
+/** One patch among those chosen for a game that is on the PSP. */
+export interface PatchOffer {
+  id: number
+  name: string
+  size: number
+  /** Only a patch that fits may take the game's place; with any other the game is kept. */
+  fit: Fit
+  /** Why it cannot be applied to this game, if it cannot. */
+  problem: string | null
+}
+
+/** What patching a game on the PSP would do, shown before anything is written. */
+export interface PatchPlan {
+  id: number
+  title: string
+  rel: string
+  size: number
+  patches: PatchOffer[]
+  free: number
+  /** The file the patched game becomes: beside the game, and in its place. */
+  beside: string
+  instead: string
 }
 
 export interface Progress {
   state: 'running' | 'done' | 'cancelled' | 'failed'
   done: number
   total: number
+  /** The row being copied, its number (from 1) and how many there are. */
   item: string
   index: number
   count: number
   error: string | null
   /** From the PSP to the computer. */
   out: boolean
+  /** The row is a game that is being patched. */
+  patch: boolean
 }
 
 export interface AppState {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { count, crumbs, formatDate, formatSize, matches, percent } from './format.ts'
+import { baseName, count, crumbs, formatDate, formatSize, matches, patchable, percent } from './format.ts'
 
 test('sizes read well at every scale', () => {
   assert.equal(formatSize(0), '0 KB')
@@ -41,4 +41,16 @@ test('the filter matches every word, in any order and case', () => {
   assert.ok(matches('drift LUMEN', 'Lumen Drift', 'ULUS10041'))
   assert.ok(matches('ulus', 'Lumen Drift', 'ULUS10041'))
   assert.ok(!matches('lumen quest', 'Lumen Drift'))
+})
+
+test('a patch is offered for disc images, and for nothing else', () => {
+  assert.ok(patchable('ISO/Lumen Drift (USA).iso', 'ISO'))
+  assert.ok(patchable('ISO/Amber Quest.CSO', 'CSO'))
+  assert.ok(patchable('ISO/Tidal Echo.zso', 'ZSO'))
+  assert.ok(!patchable('ISO/VIDEO/Harbour Lights.iso', 'FILM'))
+  assert.ok(!patchable('PSP/GAME/SLUS00594', 'PS1'))
+  assert.ok(!patchable('ISO/Old.dax', 'DAX'))
+  assert.ok(!patchable('ISO/notes.iso.txt', ''))
+  assert.equal(baseName('ISO/Lumen Drift (USA).iso'), 'Lumen Drift (USA).iso')
+  assert.equal(baseName('top.txt'), 'top.txt')
 })

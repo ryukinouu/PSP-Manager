@@ -5,12 +5,12 @@
 //
 // ?scene= picks the starting state: full (the default: a PSP with things on it), none (no PSP),
 // plan (the plan for a drop), copy (a copy running), drop (files held over the window),
-// unsure (a stick that does not show its custom firmware).
+// patch (a patch chosen for a game), unsure (a stick that does not show its custom firmware).
 // ?open= picks the page: overview, games, homebrew, saves, plugins, music, pictures, videos,
 // themes, files, settings.
 // tools/shots.mjs makes the README's pictures from these.
 
-import type { AppState, Decision, Entry, Item, Library, Place, Plan, PlanItem, PluginEntry, Progress, Scan, Stick } from './types.ts'
+import type { AppState, Decision, Entry, Item, Library, PatchPlan, Place, Plan, PlanItem, PluginEntry, Progress, Scan, Stick } from './types.ts'
 
 const params = new URLSearchParams(location.search)
 const scene = params.get('scene') ?? 'full'
@@ -195,12 +195,18 @@ const emit = (event: string, payload: unknown) => listeners[event]?.forEach((fn)
 // ---- adding -----------------------------------------------------------------------------------
 
 const DROPPED = [
-  'C:\\Users\\you\\Downloads\\Neon Courier (Europe).zip',
+  'C:\\Users\\you\\Downloads\\Neon Courier (Europe).7z',
+  'C:\\Users\\you\\Downloads\\Hoshi no Michi (Japan).iso',
   'C:\\Users\\you\\Downloads\\ULUS10041DATA00',
   'C:\\Users\\you\\Downloads\\rapid_reload.prx',
   'C:\\Users\\you\\Music\\Road Songs',
   'C:\\Users\\you\\Downloads\\notes.docx',
+  'C:\\Users\\you\\Downloads\\Star Road English v1.0.xdelta',
 ]
+/** The patch of the sample drop, and what its game is called once it is patched. */
+const PATCH = 'Star Road English v1.0.xdelta'
+const PATCHED: Record<string, string> = { 'Hoshi no Michi': 'Star Road' }
+const IDS: Record<string, string> = { 'Neon Courier': 'ULES01210', 'Hoshi no Michi': 'ULJM05500' }
 
 let recognise = true
 let planId = 0
@@ -216,6 +222,8 @@ function planFor(paths: string[], here: string | null): Plan {
     movable: true,
     place: null,
     skip: false,
+    patches: [],
+    patch: null,
     ...more,
   })
   const name = (path: string) => path.split('\\').pop() ?? path
@@ -227,15 +235,25 @@ function planFor(paths: string[], here: string | null): Plan {
           what: 'PSP game',
           folder: 'ISO',
           size: 1.08 * GB,
-          note: 'Unpacked from Neon Courier (Europe).zip; 2 other files in it are not copied',
+          note: 'Unpacked from Neon Courier (Europe).7z; 2 other files in it are not copied',
           movable: false,
         }),
-        row(1, { name: 'Lumen Drift', kind: 'save', what: 'Save data', folder: 'PSP/SAVEDATA', size: 384 * KB, files: 4, replaces: 4, note: 'Career 71%' }),
-        row(2, { name: 'rapid_reload.prx', kind: 'plugin', what: 'Plugin', folder: 'SEPLUGINS', size: 38 * KB, place: 'game' }),
-        row(3, { name: 'Road Songs', kind: 'music', what: 'Music', folder: 'MUSIC', size: 86 * MB, files: 14 }),
-        row(4, { name: 'notes.docx', kind: 'unknown', what: 'Not recognised', folder: here ?? '', size: 24 * KB, skip: here === null }),
+        // A game dropped with the patch that translates it: the patch is a choice on its row.
+        row(1, {
+          name: 'Hoshi no Michi',
+          kind: 'game',
+          what: 'PSP game',
+          folder: 'ISO',
+          size: 0.86 * GB,
+          patches: [{ id: 0, name: PATCH, size: 0.88 * GB, replaces: false, fit: 'fits' }],
+          patch: 0,
+        }),
+        row(2, { name: 'Lumen Drift', kind: 'save', what: 'Save data', folder: 'PSP/SAVEDATA', size: 384 * KB, files: 4, replaces: 4, note: 'Career 71%' }),
+        row(3, { name: 'rapid_reload.prx', kind: 'plugin', what: 'Plugin', folder: 'SEPLUGINS', size: 38 * KB, place: 'game' }),
+        row(4, { name: 'Road Songs', kind: 'music', what: 'Music', folder: 'MUSIC', size: 86 * MB, files: 14 }),
+        row(5, { name: 'notes.docx', kind: 'unknown', what: 'Not recognised', folder: here ?? '', size: 24 * KB, skip: here === null }),
       ]
-    : paths.map((path, id) => row(id, { name: name(path), kind: 'unknown', what: 'Copied as it is', folder: here ?? '', size: [1.1 * GB, 384 * KB, 38 * KB, 86 * MB, 24 * KB][id % 5] }))
+    : paths.map((path, id) => row(id, { name: name(path), kind: 'unknown', what: 'Copied as it is', folder: here ?? '', size: [1.1 * GB, 0.86 * GB, 384 * KB, 38 * KB, 86 * MB, 24 * KB, 9 * MB][id % 7] }))
   planId += 1
   return { id: planId, items, free: scanNow().stick.free, recognise, style: library.plugins.style, styleUnsure: library.plugins.unsure }
 }
@@ -243,12 +261,15 @@ function planFor(paths: string[], here: string | null): Plan {
 let lastPlan: Plan | null = null
 let timer: ReturnType<typeof setInterval> | undefined
 
-/** Acts out a copy: progress for a few seconds, then what `finish` does. */
-function copy(names: string[], total: number, out: boolean, finish: () => void, hold = false) {
+/** Acts out a copy: progress for a few seconds, then what `finish` does. `patched`: the rows
+ *  that are games being patched. */
+function copy(names: string[], total: number, out: boolean, finish: () => void, hold = false, patched: string[] = []) {
   let done = hold ? total * 0.62 : 0
   const progress = (state: Progress['state']): Progress => {
-    const index = Math.min(names.length - 1, Math.floor((done / Math.max(1, total)) * names.length))
-    return { state, done, total, item: names[index] ?? '', index, count: names.length, error: null, out }
+    const at = Math.min(names.length - 1, Math.floor((done / Math.max(1, total)) * names.length))
+    const item = names[at] ?? ''
+    // Rows are counted from 1, as the core counts them.
+    return { state, done, total, item, index: at + 1, count: names.length, error: null, out, patch: patched.includes(item) }
   }
   emit('transfer', progress('running'))
   if (hold) return
@@ -264,15 +285,19 @@ function copy(names: string[], total: number, out: boolean, finish: () => void, 
 
 function startAdd(decisions: Decision[]) {
   const rows = (lastPlan?.items ?? []).filter((row) => decisions.some((d) => d.id === row.id && !d.skip))
+  const patchOf = (row: PlanItem) => row.patches.find((patch) => patch.id === decisions.find((d) => d.id === row.id)?.patch)
   copy(
     rows.map((row) => row.name),
-    rows.reduce((sum, row) => sum + row.size, 0),
+    rows.reduce((sum, row) => sum + (patchOf(row)?.size ?? row.size), 0),
     false,
     () => {
       for (const row of rows) {
         const decision = decisions.find((d) => d.id === row.id)
-        if (row.kind === 'game' && !library.games.some((g) => g.title === row.name)) {
-          library.games.push(item(`ISO/${row.name}.iso`, row.name, 'ULES01210', 'ISO', row.size, 0))
+        const patch = patchOf(row)
+        // A patched game shows the title the patch gave it.
+        const title = patch ? (PATCHED[row.name] ?? row.name) : row.name
+        if (row.kind === 'game' && !library.games.some((g) => g.title === title)) {
+          library.games.push(item(`ISO/${row.name}.iso`, title, IDS[row.name] ?? 'ULES01210', 'ISO', patch?.size ?? row.size, 0))
           library.games.sort((a, b) => a.title.localeCompare(b.title))
         } else if (row.kind === 'plugin' && !library.plugins.entries.some((e) => e.name === row.name)) {
           const place: Place = decision?.place ?? 'game'
@@ -283,6 +308,61 @@ function startAdd(decisions: Decision[]) {
         }
       }
     },
+    false,
+    rows.filter((row) => patchOf(row)).map((row) => row.name),
+  )
+}
+
+// ---- patching a game that is on the stick -----------------------------------------------------
+
+let lastPatch: PatchPlan | null = null
+
+/** What patching the game at `rel` with the patch at `path` would do. A `.ppf` stands for a
+ *  patch that brings nothing to check it by, a name with "other" for one that does not fit. */
+function planPatch(rel: string, path: string): PatchPlan {
+  const game = library.games.find((g) => g.rel === rel)
+  if (!game) throw 'That game is no longer on the PSP.'
+  const name = path.split('\\').pop() ?? path
+  const stem = (rel.split('/').pop() ?? rel).replace(/\.[^.]+$/, '')
+  const misfit = /other/i.test(name)
+  planId += 1
+  return {
+    id: planId,
+    title: game.title,
+    rel,
+    size: game.size,
+    patches: [
+      {
+        id: 0,
+        name,
+        size: Math.round(game.size * (game.tag === 'ISO' ? 1.02 : 1.6)),
+        fit: /\.ppf$/i.test(name) ? 'unchecked' : 'fits',
+        problem: misfit ? 'This patch does not fit this game. It is for another version or region of it.' : null,
+      },
+    ],
+    free: scanNow().stick.free,
+    beside: `${stem} (patched).iso`,
+    instead: `${stem}.iso`,
+  }
+}
+
+function startPatch(patch: number, replace: boolean) {
+  const plan = lastPatch
+  const game = library.games.find((g) => g.rel === plan?.rel)
+  const size = plan?.patches[patch]?.size
+  if (!plan || !game || size === undefined) throw 'Choose the patch again.'
+  const folder = plan.rel.slice(0, plan.rel.lastIndexOf('/'))
+  copy(
+    [plan.title],
+    size,
+    false,
+    () => {
+      const patched = { ...game, rel: `${folder}/${replace ? plan.instead : plan.beside}`, tag: 'ISO', size, modified: NOW }
+      if (replace) library.games.splice(library.games.indexOf(game), 1, patched)
+      else library.games.splice(library.games.indexOf(game) + 1, 0, patched)
+    },
+    false,
+    [plan.title],
   )
 }
 
@@ -301,7 +381,7 @@ type Args = Record<string, unknown>
 function answer(command: string, args: Args): unknown {
   switch (command) {
     case 'get_state':
-      return { version: '0.1.0', sticks: scene === 'none' ? [] : [scanNow().stick], recognise, busy: false } satisfies AppState
+      return { version: '0.2.0', sticks: scene === 'none' ? [] : [scanNow().stick], recognise, busy: false } satisfies AppState
     case 'scan':
       return scanNow()
     case 'list_dir':
@@ -316,6 +396,12 @@ function answer(command: string, args: Args): unknown {
       return (lastPlan = planFor(args.paths as string[], args.here as string | null))
     case 'start_add':
       return startAdd(args.decisions as Decision[])
+    case 'pick_patch':
+      return 'C:\\Users\\you\\Downloads\\English v1.2.xdelta'
+    case 'plan_patch':
+      return (lastPatch = planPatch(args.rel as string, args.path as string))
+    case 'start_patch':
+      return startPatch(args.patch as number, args.replace as boolean)
     case 'copy_out': {
       const rels = args.rels as string[]
       copy(
@@ -330,7 +416,7 @@ function answer(command: string, args: Args): unknown {
     }
     case 'cancel_transfer':
       clearInterval(timer)
-      return emit('transfer', { state: 'cancelled', done: 0, total: 1, item: '', index: 0, count: 1, error: null, out: false } satisfies Progress)
+      return emit('transfer', { state: 'cancelled', done: 0, total: 1, item: '', index: 1, count: 1, error: null, out: false, patch: false } satisfies Progress)
     case 'delete_items':
       return (args.rels as string[]).forEach(removeRel)
     case 'set_plugin_enabled': {
@@ -367,7 +453,16 @@ function answer(command: string, args: Args): unknown {
 
 export function invoke<T>(command: string, args: Args = {}): Promise<T> {
   // A copy keeps a real stick busy; a short wait here shows the interface's waiting states.
-  return new Promise((resolve) => setTimeout(() => resolve(structuredClone(answer(command, args)) as T), 40))
+  // What the core refuses, it refuses with a text, as this does.
+  return new Promise((resolve, reject) =>
+    setTimeout(() => {
+      try {
+        resolve(structuredClone(answer(command, args)) as T)
+      } catch (refused) {
+        reject(refused)
+      }
+    }, 40),
+  )
 }
 
 // The scenes that start with something happening.
@@ -375,4 +470,8 @@ if (scene === 'copy') {
   setTimeout(() => copy(['Neon Courier', 'ULUS10041DATA00', 'Road Songs'], 1.17 * GB, false, () => {}, true), 400)
 } else if (scene === 'drop') {
   setTimeout(() => emit('drop', { type: 'over' }), 400)
+} else if (scene === 'patch') {
+  // The store's own way in for tests (store.svelte.ts), once the stick has been read.
+  const choose = () => (window as unknown as { pspManagerPatch: (rel: string, path: string) => void }).pspManagerPatch('ISO/Paper Kingdoms.iso', 'C:\\Users\\you\\Downloads\\Paper Kingdoms Restored v1.2.xdelta')
+  setTimeout(choose, 400)
 }

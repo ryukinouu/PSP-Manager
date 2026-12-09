@@ -1,7 +1,7 @@
 <script lang="ts">
   // One kind of thing on the stick: games, homebrew and saves as cards with their pictures,
   // photos as a wall of thumbnails, music, videos and themes as a list.
-  import { count, formatDate, formatSize, matches } from './format.ts'
+  import { count, formatDate, formatSize, matches, patchable } from './format.ts'
   import { app, itemsOf, pickAndAdd } from './store.svelte.ts'
   import type { Item, Section } from './types.ts'
   import Art from './Art.svelte'
@@ -20,9 +20,9 @@
     hint: string
   }
   const ABOUT: Record<Section, About> = {
-    games: { title: 'Games', one: 'game', many: 'games', icon: 'gamepad', look: 'cards', hint: 'Drop ISO or CSO files, PS1 games (EBOOT.PBP) or zips that hold them.' },
-    homebrew: { title: 'Homebrew', one: 'app', many: 'apps', icon: 'box', look: 'cards', hint: 'Drop a homebrew folder (the one with EBOOT.PBP in it) or its zip.' },
-    saves: { title: 'Saves', one: 'save', many: 'saves', icon: 'save', look: 'cards', hint: 'Drop save folders such as ULUS10041DATA00, or a zip of them.' },
+    games: { title: 'Games', one: 'game', many: 'games', icon: 'gamepad', look: 'cards', hint: 'Drop ISO or CSO files, PS1 games (EBOOT.PBP), or the zip or 7z files that hold them.' },
+    homebrew: { title: 'Homebrew', one: 'app', many: 'apps', icon: 'box', look: 'cards', hint: 'Drop a homebrew folder (the one with EBOOT.PBP in it), or its zip or 7z.' },
+    saves: { title: 'Saves', one: 'save', many: 'saves', icon: 'save', look: 'cards', hint: 'Drop save folders such as ULUS10041DATA00, or a zip or 7z of them.' },
     music: { title: 'Music', one: 'song', many: 'songs', icon: 'music', look: 'list', hint: 'Drop MP3, AAC or WMA files, or a folder of them for an album.' },
     pictures: { title: 'Pictures', one: 'picture', many: 'pictures', icon: 'image', look: 'wall', hint: 'Drop JPEG, PNG, GIF or BMP files, or a folder of them.' },
     videos: { title: 'Videos', one: 'video', many: 'videos', icon: 'film', look: 'list', hint: 'Drop MP4 or AVI files the PSP can play.' },
@@ -90,7 +90,7 @@
             {#if item.tag}<span class="tag">{item.tag}</span>{/if}
             <span class="size">{formatSize(item.size)}</span>
             <span class="gap"></span>
-            <ItemActions rel={item.rel} title={item.title} locked={item.locked} />
+            <ItemActions rel={item.rel} title={item.title} locked={item.locked} patchable={section === 'games' && patchable(item.rel, item.tag)} />
           </div>
         </article>
       {/each}
@@ -184,6 +184,13 @@
     font-weight: 700;
     letter-spacing: 0.05em;
     line-height: 17px;
+  }
+  /* With four actions on a narrow card, the size gives way first. */
+  .foot .size {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
   }
   .size,
   .when {

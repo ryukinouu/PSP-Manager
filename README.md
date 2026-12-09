@@ -3,7 +3,9 @@
 A file manager for the PSP, for Windows. It shows what is on the PSP's memory stick as games,
 homebrew, saves, plugins, music, pictures and videos, with their titles and icons, in place of the
 folders File Explorer shows. Drop files on its window and each goes where the PSP looks for it:
-an ISO to `ISO`, a save to `PSP/SAVEDATA`, a plugin to `SEPLUGINS` and into the plugin list.
+an ISO to `ISO`, a save to `PSP/SAVEDATA`, a plugin to `SEPLUGINS` and into the plugin list. A
+zip or 7z is opened for you, and a game can be patched (with a fan translation, for example) on
+its way to the PSP or where it is on the PSP.
 
 Part of Raven Suite (the app called **Manage** in the hub).
 
@@ -42,16 +44,60 @@ The program is on the [releases page](https://github.com/ryukinouu/raven-suite-r
 | A plugin: `.prx`, or a folder that holds them | The file's ending | `SEPLUGINS`, and a line in the plugin list |
 | Music, pictures, videos (a file or a folder of them) | The files' endings | `MUSIC`, `PICTURE`, `VIDEO` |
 | A theme: `.ptf`, `.ctf` | The file's ending | `PSP/THEME` |
-| A `.zip` of any of these | Looking inside | What is recognised is unpacked to its place; the zip itself and the rest of what is in it (a readme, a cover) are not copied |
+| A `.zip` or `.7z` of any of these | Looking inside | What is recognised is unpacked to its place; the archive itself and the rest of what is in it (a readme, a cover) are not copied |
+| A patch: `.xdelta`, `.vcdiff`, `.bps`, `.ppf` | What is in it | Nowhere: it is applied to the game dropped with it (see [Patches](#patches)) |
 
 What is not recognised is not copied unless you choose a folder for it in the plan. A disc image
-that is not a PSP game, a `.rar` or a `.7z` is named as such (unpack those first). A system
-software update is pointed out, because running one can remove custom firmware.
+that is not a PSP game is named as such, and so is an archive that cannot be opened: a `.rar`,
+or a 7z with a password (unpack those first). A system software update is pointed out, because
+running one can remove custom firmware.
+
+A 7z is read in one pass even when its files are packed together ("solid", as 7-Zip makes them
+unless told otherwise): the game inside goes straight to the PSP, and the unpacking stops after
+the last file that is wanted.
 
 ![The plan for a drop: what each thing is, where it goes, and what it replaces](docs/screenshots/plan.png)
 
 **Recognising files can be switched off** (Settings, or the switch in the plan). Then what is
 dropped is copied as it is, into the folder open in **All files** or the one chosen in the plan.
+
+### Patches
+
+![Patching a game that is on the PSP](docs/screenshots/patch.png)
+
+A patch, such as a fan translation, can be applied in two ways. The game it is applied to is
+never changed: the patched game is a new file, written beside its place under another name and
+moved into place only once it is complete and checked.
+
+- **On the way to the PSP.** Drop the game (an ISO or CSO, or the zip or 7z it came in) together
+  with the patch (or the archive it came in). The patch is no row of its own in the plan: it is
+  a choice on the game's row, chosen already where it fits the game (or where it is the only
+  patch for the only game). The game goes to `ISO` as the patched game; the game on the computer
+  stays as it was. "No patch" copies it as it is.
+- **On the PSP.** On **Games**, press the patch button on a game's card (an ISO, CSO or ZSO) and
+  choose the patch, or a zip or 7z with one in it. PSP-Manager tries it on the game and shows
+  whether it fits, what the patched game will be called (`<name> (patched).iso`) and whether
+  there is room for it. The unpatched game stays unless you switch on **Delete the unpatched
+  game afterwards**, which is offered only for a patch that was seen to fit; it is deleted once
+  the patched game is complete.
+
+| Kind | Made with | How it is checked against the game |
+|---|---|---|
+| xdelta (`.xdelta`, `.xdelta3`, `.vcdiff`, `.delta`) | xdelta3, xdelta UI, Delta Patcher; packed in any of xdelta3's ways (none, lzma, djw, fgk) | The game has to be as long as the patch reads into it, and every stretch the patch makes has to have the checksum (Adler-32) the patch gives for it. The first stretches are tried before anything is written, the rest as it is written |
+| BPS (`.bps`) | Floating IPS (Flips), beat | The patch's own CRC-32, then the CRC-32 of the whole game before anything is written, then that of the patched game |
+| PPF 1.0, 2.0, 3.0 (`.ppf`) | MakePPF, PPF-O-Matic | The game's size (2.0), the 1 KB piece of the game the patch keeps (2.0, 3.0), and the bytes each change replaces, where the patch has them (3.0 "undo data") |
+
+A patch that does not fit is not offered for the game ("it is for another version or region of
+it"), and a game that has the patch already is told so. Some patches bring nothing to check by
+(an xdelta patch made without checksums, a PPF 1.0 patch, a PPF 3.0 patch made without its
+checks): the plan and the dialog say so, on the PSP such a patch is applied only beside the game,
+and what it makes has to be a PSP game still. IPS and UPS patches (made for cartridge games; IPS
+cannot reach past the first 16 MB of a file) and patches of xdelta 1 are named as such and not
+applied.
+
+A game or a patch that is inside an archive is unpacked into Windows' temporary folder first,
+because a patch reads the game here and there; that needs room for the game on the computer's
+drive, which is checked. A patched game is always a plain ISO, even when the game was a CSO.
 
 ### Plugins
 
@@ -84,7 +130,11 @@ is never copied over the PSP's own.
 
 ## Limits
 
-- Archives: `.zip` only. `.rar` and `.7z` have to be unpacked first.
+- Archives: `.zip` and `.7z` (packed with LZMA, LZMA2, PPMd, BZip2 or stored, with 7-Zip's
+  filters for programs). Not: `.rar`, archives with a password, archives split into parts
+  (`.7z.001`).
+- A BPS patch is checked against the whole game before it is applied, which takes a while for a
+  game on the PSP (the whole game is read over the USB cable).
 - `.dax` and `.jso` games are recognised by their ending; their titles and icons are not read.
 - Nothing is renamed or moved inside the stick; use **Show in File Explorer** for that.
 - A memory stick has to have a `PSP` folder to be found (the PSP makes one when it formats a
@@ -98,7 +148,7 @@ Git Bash; Node, and Rust with cargo in `~/.cargo/bin`.
 ```sh
 npm install
 npm run check && npm test                 # types, interface tests
-(cd src-tauri && cargo test)              # the core: formats, recognising, plugin lists, copying
+(cd src-tauri && cargo test)              # the core: formats, recognising, archives, patches, plugin lists, copying
 npm run tauri dev                         # the app with live reload
 npm run dev                               # the interface alone in a browser, with sample data
 npm run exe                               # out/PSP-Manager.exe
@@ -106,7 +156,9 @@ npm run e2e                               # the built program from end to end, o
 npm run shots                             # retake this page's pictures
 ```
 
-No PSP is needed for any of these. The tests use made-up files only (`src-tauri/src/testkit.rs`).
+No PSP is needed for any of these. The tests use made-up files only (`src-tauri/src/testkit.rs`),
+and 7z archives and patches that 7-Zip, xdelta3 and MakePPF made of made-up files
+(`src-tauri/fixtures`; `fixtures/make.sh` says how they were made, in Docker).
 To try the app by hand on a stand-in memory stick:
 
 ```sh
@@ -129,8 +181,10 @@ Tauri 2 (Rust) with a Svelte 5 interface, in Raven Suite's look (`src/theme.css`
 | Where | What |
 |---|---|
 | `src-tauri/src/sfo.rs`, `pbp.rs`, `disc.rs` | The PSP's formats: `PARAM.SFO`, `EBOOT.PBP`, ISO 9660 and the packed CSO and ZSO |
-| `source.rs`, `classify.rs` | What was dropped (files, folders, zips), and what each thing is |
-| `transfer.rs` | The plan, and the copy with its progress |
+| `source.rs`, `classify.rs` | What was dropped (files, folders, zips, 7z archives), and what each thing is |
+| `sevenz.rs` | 7z archives, read in one pass (with the `sevenz-rust2` crate) |
+| `patch.rs`, `patch/` | Patches: xdelta (`vcdiff.rs`, with xdelta3's ways of packing in `xz.rs`, `djw.rs`, `fgk.rs`), BPS (`bps.rs`) and PPF (`ppf.rs`) |
+| `transfer.rs` | The plan, and the copy with its progress, patching on the way |
 | `plugins.rs` | The plugin lists |
 | `library.rs`, `stick.rs` | What is on a stick; finding sticks; paths that cannot leave the stick |
 | `core.rs`, `commands.rs`, `lib.rs` | The app's state, what the window can ask of it, and startup |
@@ -143,4 +197,6 @@ A release is `PSP-Manager.exe` in the public `ryukinouu/raven-suite-releases`, t
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See [LICENSE](LICENSE). Parts made by others (the 7z libraries, and the two xdelta
+decoders that follow xdelta3's) are under their own licences: see
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

@@ -19,7 +19,7 @@
         <p class="name">Recognise files and put them where they belong</p>
         <p class="sub">
           PSP-Manager works out what each dropped file is (a game, a save, a plugin, a song) and sends it to the folder the PSP looks
-          in. Plugins are added to the plugin list, and a zip is opened so that only what the PSP can use is copied. When this is off,
+          in. Plugins are added to the plugin list, and a zip or 7z is opened so that only what the PSP can use is copied. When this is off,
           files are copied as they are into the folder you choose.
         </p>
       </div>

@@ -234,6 +234,31 @@ pub fn zip(path: &Path, files: &[(&str, &[u8])]) {
     writer.finish().unwrap();
 }
 
+/// A 7z archive with these files (a name ending in `/` is a folder). With `solid` the files
+/// are packed together as one stream, the way 7-Zip does it; folders and empty files come
+/// first in the archive either way.
+pub fn sevenz(path: &Path, files: &[(&str, &[u8])], solid: bool) {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
+    let mut writer = ArchiveWriter::create(path).unwrap();
+    let mut together: Vec<(ArchiveEntry, SourceReader<&[u8]>)> = Vec::new();
+    for (name, bytes) in files {
+        if name.ends_with('/') {
+            writer.push_archive_entry::<&[u8]>(ArchiveEntry::new_directory(name.trim_end_matches('/')), None).unwrap();
+        } else if bytes.is_empty() {
+            writer.push_archive_entry::<&[u8]>(ArchiveEntry::new_file(name), None).unwrap();
+        } else if solid {
+            together.push((ArchiveEntry::new_file(name), SourceReader::new(*bytes)));
+        } else {
+            writer.push_archive_entry(ArchiveEntry::new_file(name), Some(*bytes)).unwrap();
+        }
+    }
+    if !together.is_empty() {
+        let (entries, readers) = together.into_iter().unzip();
+        writer.push_archive_entries(entries, readers).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
 /// A real picture of this size: a two-colour gradient, as a PNG.
 pub fn picture(width: u32, height: u32, from: [u8; 3], to: [u8; 3]) -> Vec<u8> {
     let mut rows = Vec::with_capacity(((width * 3 + 1) * height) as usize);

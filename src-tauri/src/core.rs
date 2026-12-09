@@ -8,11 +8,13 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 
 use crate::cli::Args;
+use crate::disc;
 use crate::library::{self, Cache, Entry, Library};
 use crate::plugins::{self, Place, Style};
 use crate::settings::{self, Settings};
+use crate::source::split_name;
 use crate::stick::{self, Stick};
-use crate::transfer::{self, Batch, Decision, PlanItem, Planned, Progress, State};
+use crate::transfer::{self, Batch, Decision, Fit, Offer, PlanItem, Planned, Progress, Scratch, State};
 
 struct StoredPlan {
     id: u64,
@@ -20,10 +22,20 @@ struct StoredPlan {
     items: Vec<Planned>,
 }
 
+/// A game on the stick and the patches the user chose for it, until one is applied.
+struct StoredPatch {
+    id: u64,
+    root: PathBuf,
+    game: PathBuf,
+    title: String,
+    offers: Vec<Offer>,
+}
+
 struct Inner {
     settings: Mutex<Settings>,
     cache: Cache,
     plan: Mutex<Option<StoredPlan>>,
+    patch: Mutex<Option<StoredPatch>>,
     next_plan: AtomicU64,
     cancel: AtomicBool,
     busy: AtomicBool,
@@ -31,6 +43,38 @@ struct Inner {
     fixed: Option<PathBuf>,
     /// Paths given with `--drop`, until the window takes them.
     drops: Mutex<Vec<String>>,
+}
+
+/// One patch among those the user chose for a game, as the window shows it.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchOffer {
+    pub id: usize,
+    pub name: String,
+    /// How large the patched game is.
+    pub size: u64,
+    /// Whether the patch was seen to fit the game. Without that, the unpatched game is always
+    /// kept.
+    pub fit: Fit,
+    /// Why it cannot be applied to this game, if it cannot.
+    pub problem: Option<String>,
+}
+
+/// What patching a game on the stick would do, shown before anything is written.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchView {
+    pub id: u64,
+    /// The game: its title, where it is on the stick, and its size.
+    pub title: String,
+    pub rel: String,
+    pub size: u64,
+    pub patches: Vec<PatchOffer>,
+    /// Room left on the stick.
+    pub free: u64,
+    /// The file the patched game becomes: beside the game, and in its place.
+    pub beside: String,
+    pub instead: String,
 }
 
 #[derive(Clone)]
@@ -61,10 +105,12 @@ pub struct PlanView {
 
 impl Core {
     pub fn new(args: Args) -> Core {
+        Scratch::sweep();
         Core(Arc::new(Inner {
             settings: Mutex::new(settings::load()),
             cache: Cache::default(),
             plan: Mutex::new(None),
+            patch: Mutex::new(None),
             next_plan: AtomicU64::new(1),
             cancel: AtomicBool::new(false),
             busy: AtomicBool::new(false),
@@ -265,6 +311,76 @@ impl Core {
         self.start(batches, false, report)
     }
 
+    /// The names a patched game can have: beside the game it is made from (a name nothing
+    /// has yet), and in its place. A patched game is always a plain ISO, so in the place of a
+    /// packed game (a CSO) it is a new file too, and takes no other game's name.
+    fn patched_names(game: &Path) -> (String, String) {
+        let name = game.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let (stem, ext) = split_name(&name);
+        let dir = game.parent().unwrap_or(game);
+        let instead = if ext == "iso" { name.clone() } else { transfer::free_name(dir, &format!("{stem}.iso")) };
+        (transfer::free_name(dir, &format!("{stem} (patched).iso")), instead)
+    }
+
+    /// Looks at the patch the user chose for a game that is on the stick: `picked` is a patch
+    /// file, or an archive or folder that holds some. Nothing is written yet.
+    pub fn plan_patch(&self, named: &str, rel: &str, picked: &Path) -> Result<PatchView, String> {
+        let root = self.root(named)?;
+        let game = stick::resolve(&root, rel)?;
+        let name = game.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let (stem, ext) = split_name(&name);
+        if !game.is_file() {
+            return Err("That game is no longer on the PSP.".into());
+        }
+        if !matches!(ext.as_str(), "iso" | "cso" | "zso") {
+            return Err("Only a game that is an ISO, CSO or ZSO file can be patched.".into());
+        }
+        let offers = transfer::offers(picked, &game)?;
+        let title = disc::inspect_file(&game).and_then(|info| info.sfo).and_then(|sfo| sfo.title()).unwrap_or_else(|| stem.to_string());
+        let (beside, instead) = Self::patched_names(&game);
+        let id = self.0.next_plan.fetch_add(1, Ordering::Relaxed);
+        let view = PatchView {
+            id,
+            title: title.clone(),
+            rel: stick::join(&[rel]),
+            size: std::fs::metadata(&game).map(|meta| meta.len()).unwrap_or(0),
+            patches: offers.iter().map(|offer| PatchOffer { id: offer.file.id, name: offer.file.name.clone(), size: offer.size, fit: offer.fit, problem: offer.problem.clone() }).collect(),
+            free: self.describe(&root).free,
+            beside,
+            instead,
+        };
+        *self.0.patch.lock().unwrap() = Some(StoredPatch { id, root, game, title, offers });
+        Ok(view)
+    }
+
+    /// Patches the game: the patched game is written beside it, or with `replace` takes its
+    /// place once it is complete. Either way the game is there until then.
+    pub fn start_patch(&self, named: &str, plan: u64, patch: usize, replace: bool, report: impl FnMut(Progress) + Send + 'static) -> Result<(), String> {
+        let root = self.root(named)?;
+        let mut stored = self.0.patch.lock().unwrap();
+        let chosen = stored.as_ref().filter(|stored| stored.id == plan && stored.root == root).ok_or("Choose the patch again.")?;
+        let offer = chosen.offers.get(patch).ok_or("Choose the patch again.")?;
+        if let Some(problem) = &offer.problem {
+            return Err(problem.clone());
+        }
+        if replace && offer.fit != Fit::Fits {
+            return Err("This patch could not be checked against the game beforehand, so the unpatched game has to stay.".into());
+        }
+        let stick = self.describe(&root);
+        if let Some(problem) = transfer::too_big(stick.fat32, offer.size) {
+            return Err(problem.replace("This file", "The patched game"));
+        }
+        if let Some(problem) = no_room(offer.size, stick.free, replace) {
+            return Err(problem);
+        }
+        let (beside, instead) = Self::patched_names(&chosen.game);
+        let dest = chosen.game.with_file_name(if replace { instead } else { beside });
+        let batch = transfer::batch_patch(&chosen.title, &chosen.game, &dest, offer, replace);
+        self.start(vec![batch], false, report)?;
+        *stored = None;
+        Ok(())
+    }
+
     /// Copies things from the stick into a folder of this computer.
     pub fn start_copy_out(&self, named: &str, rels: &[String], dest: &Path, report: impl FnMut(Progress) + Send + 'static) -> Result<(), String> {
         let batches = transfer::batches_out(&self.root(named)?, rels, dest)?;
@@ -278,6 +394,14 @@ impl Core {
     pub fn busy(&self) -> bool {
         self.0.busy.load(Ordering::SeqCst)
     }
+}
+
+/// Why a patched game of this size cannot be written with this much room left on the stick,
+/// if it cannot. The patched game is written whole before anything is deleted, so it needs
+/// its room even where it takes the game's place.
+fn no_room(size: u64, free: u64, replace: bool) -> Option<String> {
+    let why = if replace { " The unpatched game is only deleted once the patched one is complete, so there has to be room for both." } else { "" };
+    (size > free).then(|| format!("There is not enough room on the PSP for the patched game: {} more is needed.{why}", size_text(size - free)))
 }
 
 /// A size for people: `1.4 GB`, `320 MB`, `12 KB`.
@@ -299,7 +423,8 @@ pub fn size_text(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::{iso, put, scratch, sfo, stick as make_stick, zip};
+    use crate::fixtures::{self, fixture};
+    use crate::testkit::{cso, iso, put, scratch, sfo, stick as make_stick, zip};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -332,7 +457,7 @@ mod tests {
         assert_eq!(plan.items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Lumen Drift", "boost.prx"]);
         assert!(plan.recognise && plan.style_unsure && plan.free > 0);
 
-        let decisions: Vec<Decision> = plan.items.iter().map(|i| Decision { id: i.id, skip: i.skip, folder: None, place: i.place }).collect();
+        let decisions: Vec<Decision> = plan.items.iter().map(|i| Decision { id: i.id, skip: i.skip, folder: None, place: i.place, patch: i.patch }).collect();
         let (send, events) = mpsc::channel();
         core.start_add(&named, plan.id, &decisions, move |p| drop(send.send(p))).unwrap();
         let end = wait(&events);
@@ -358,6 +483,116 @@ mod tests {
         core.list(named, rel).unwrap().into_iter().map(|e| e.name).collect()
     }
 
+    /// The games a stick shows: title and file.
+    fn games(core: &Core, named: &str) -> Vec<(String, String)> {
+        core.scan(named).unwrap().library.games.into_iter().map(|game| (game.title, game.rel)).collect()
+    }
+
+    #[test]
+    fn a_game_in_a_7z_archive_goes_to_the_stick_with_its_patch() {
+        let from = scratch("core-7z-from");
+        let root = make_stick("core-7z-to");
+        std::fs::copy(fixture("7z/solid-lzma2.7z"), from.join("Lumen Drift (USA).7z")).unwrap();
+        put(&from, "Rumen Dorifuto (Japan).iso", &fixtures::before());
+        std::fs::copy(fixture("patch/default.xdelta"), from.join("English.xdelta")).unwrap();
+        let core = core_for(&root);
+        let named = root.to_string_lossy().into_owned();
+
+        let paths = ["Lumen Drift (USA).7z", "Rumen Dorifuto (Japan).iso", "English.xdelta"].map(|name| from.join(name).to_string_lossy().into_owned());
+        let plan = core.plan(&named, &paths, None).unwrap();
+        let rows: Vec<(&str, &str, Option<usize>)> = plan.items.iter().map(|i| (i.name.as_str(), i.folder.as_str(), i.patch)).collect();
+        assert_eq!(rows, [("Lumen Drift", "ISO", None), ("Rumen Dorifuto", "ISO", Some(0))]);
+        let decisions: Vec<Decision> = plan.items.iter().map(|i| Decision { id: i.id, skip: i.skip, folder: None, place: i.place, patch: i.patch }).collect();
+        let (send, events) = mpsc::channel();
+        core.start_add(&named, plan.id, &decisions, move |p| drop(send.send(p))).unwrap();
+        let end = wait(&events);
+        assert_eq!((end.state, end.error), (State::Done, None));
+
+        // Both are games the stick shows by the titles inside them: the one out of the
+        // archive, and the patched one under the name the patch gave it.
+        assert_eq!(games(&core, &named), [("Lumen Drift".to_string(), "ISO/Lumen Drift (USA).iso".to_string()), ("Lumen Drift".to_string(), "ISO/Rumen Dorifuto (Japan).iso".to_string())]);
+        assert!(std::fs::read(root.join("ISO/Lumen Drift (USA).iso")).unwrap() == fixtures::game());
+        assert!(std::fs::read(root.join("ISO/Rumen Dorifuto (Japan).iso")).unwrap() == fixtures::after());
+        assert!(core.image(&named, "ISO/Rumen Dorifuto (Japan).iso").is_some_and(|(_, kind)| kind == "image/png"), "the patched game shows its picture");
+        assert_eq!(list_names(&core, &named, "ISO"), ["Lumen Drift (USA).iso", "Rumen Dorifuto (Japan).iso"]);
+        std::fs::remove_dir_all(from).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_game_on_the_stick_is_patched_and_kept_unless_asked() {
+        let from = scratch("core-patch-from");
+        let root = make_stick("core-patch-to");
+        put(&root, "ISO/Rumen.iso", &fixtures::before());
+        put(&root, "ISO/Packed.cso", &cso(&fixtures::before()));
+        put(&root, "ISO/Packed.iso", b"another game that has this name");
+        put(&root, "PSP/GAME/Tool/EBOOT.PBP", b"not an image");
+        std::fs::copy(fixture("patch/default.xdelta"), from.join("English.xdelta")).unwrap();
+        std::fs::copy(fixture("patch/no-check.ppf"), from.join("unchecked.ppf")).unwrap();
+        put(&from, "notes.txt", b"words");
+        let core = core_for(&root);
+        let named = root.to_string_lossy().into_owned();
+        let english = from.join("English.xdelta");
+
+        // What is shown before anything is written.
+        let view = core.plan_patch(&named, "ISO/Rumen.iso", &english).unwrap();
+        assert_eq!((view.title.as_str(), view.rel.as_str(), view.size), ("Rumen Dorifuto", "ISO/Rumen.iso", fixtures::before().len() as u64));
+        assert_eq!(view.patches, [PatchOffer { id: 0, name: "English.xdelta".into(), size: fixtures::after().len() as u64, fit: Fit::Fits, problem: None }]);
+        assert_eq!((view.beside.as_str(), view.instead.as_str()), ("Rumen (patched).iso", "Rumen.iso"));
+        assert!(view.free > 0);
+        // What cannot be patched, or is no patch, is said.
+        assert_eq!(core.plan_patch(&named, "PSP/GAME/Tool/EBOOT.PBP", &english).unwrap_err(), "Only a game that is an ISO, CSO or ZSO file can be patched.");
+        assert_eq!(core.plan_patch(&named, "ISO/gone.iso", &english).unwrap_err(), "That game is no longer on the PSP.");
+        assert_eq!(core.plan_patch(&named, "ISO/Rumen.iso", &from.join("notes.txt")).unwrap_err(), "There is no patch in notes.txt. This app applies xdelta, BPS and PPF patches.");
+        assert!(core.plan_patch(&named, "../elsewhere.iso", &english).is_err());
+
+        // Kept: the patched game is a new file beside the game. Each look takes the place of
+        // the one before, which is not carried out any more.
+        let earlier = view.id;
+        let view = core.plan_patch(&named, "ISO/Rumen.iso", &english).unwrap();
+        assert_eq!(core.start_patch(&named, earlier, 0, false, |_| {}).unwrap_err(), "Choose the patch again.");
+        assert!(core.start_patch(&named, view.id, 7, false, |_| {}).is_err(), "no such patch");
+        let (send, events) = mpsc::channel();
+        core.start_patch(&named, view.id, 0, false, move |p| drop(send.send(p))).unwrap();
+        let end = wait(&events);
+        assert_eq!((end.state, end.error, end.patch, end.item.as_str()), (State::Done, None, true, "Rumen Dorifuto"));
+        assert!(std::fs::read(root.join("ISO/Rumen.iso")).unwrap() == fixtures::before());
+        assert!(std::fs::read(root.join("ISO/Rumen (patched).iso")).unwrap() == fixtures::after());
+        assert!(games(&core, &named).contains(&("Lumen Drift".to_string(), "ISO/Rumen (patched).iso".to_string())));
+        assert!(core.image(&named, "ISO/Rumen (patched).iso").is_some());
+        assert!(core.start_patch(&named, view.id, 0, false, |_| {}).is_err(), "carried out once");
+        // Asked again, the next patched game gets a name of its own.
+        assert_eq!(core.plan_patch(&named, "ISO/Rumen.iso", &english).unwrap().beside, "Rumen (patched) (2).iso");
+
+        // A patch that brings nothing to check it by is applied only beside the game.
+        let view = core.plan_patch(&named, "ISO/Rumen.iso", &from.join("unchecked.ppf")).unwrap();
+        assert_eq!((view.patches[0].fit, view.patches[0].problem.as_deref()), (Fit::Unchecked, None));
+        assert_eq!(core.start_patch(&named, view.id, 0, true, |_| {}).unwrap_err(), "This patch could not be checked against the game beforehand, so the unpatched game has to stay.");
+        // One that does not fit is not applied at all.
+        let view = core.plan_patch(&named, "ISO/Rumen (patched).iso", &english).unwrap();
+        let misfit = "This patch does not fit this game. It is for another version or region of it.";
+        assert_eq!(view.patches[0].problem.as_deref(), Some(misfit));
+        assert_eq!(core.start_patch(&named, view.id, 0, false, |_| {}).unwrap_err(), misfit);
+
+        // In its place: the game's file is the patched game afterwards.
+        let view = core.plan_patch(&named, "ISO/Rumen.iso", &english).unwrap();
+        let (send, events) = mpsc::channel();
+        core.start_patch(&named, view.id, 0, true, move |p| drop(send.send(p))).unwrap();
+        assert_eq!(wait(&events).state, State::Done);
+        assert!(std::fs::read(root.join("ISO/Rumen.iso")).unwrap() == fixtures::after());
+        // A packed game becomes a plain one under a name no other game has, and goes.
+        let view = core.plan_patch(&named, "ISO/Packed.cso", &english).unwrap();
+        assert_eq!((view.beside.as_str(), view.instead.as_str()), ("Packed (patched).iso", "Packed (2).iso"));
+        let (send, events) = mpsc::channel();
+        core.start_patch(&named, view.id, 0, true, move |p| drop(send.send(p))).unwrap();
+        assert_eq!(wait(&events).state, State::Done);
+        assert_eq!(list_names(&core, &named, "ISO"), ["Packed (2).iso", "Packed.iso", "Rumen (patched).iso", "Rumen.iso"]);
+        assert!(std::fs::read(root.join("ISO/Packed (2).iso")).unwrap() == fixtures::after());
+        assert_eq!(std::fs::read(root.join("ISO/Packed.iso")).unwrap(), b"another game that has this name");
+        std::fs::remove_dir_all(from).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn only_a_stick_that_is_there_is_worked_on() {
         let root = make_stick("core-only");
@@ -379,5 +614,17 @@ mod tests {
         assert_eq!(size_text(1536 * 1024), "1.5 MB");
         assert_eq!(size_text(320 * 1024 * 1024), "320 MB");
         assert_eq!(size_text(1_503_238_553), "1.4 GB");
+    }
+
+    #[test]
+    fn a_patched_game_needs_its_room_before_anything_is_deleted() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(no_room(GB, GB, true), None);
+        assert_eq!(no_room(GB, 3 * GB, false), None);
+        assert_eq!(no_room(2 * GB, GB / 2, false).as_deref(), Some("There is not enough room on the PSP for the patched game: 1.5 GB more is needed."));
+        assert_eq!(
+            no_room(2 * GB, GB, true).as_deref(),
+            Some("There is not enough room on the PSP for the patched game: 1.0 GB more is needed. The unpatched game is only deleted once the patched one is complete, so there has to be room for both.")
+        );
     }
 }

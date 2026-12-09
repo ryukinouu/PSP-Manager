@@ -1,9 +1,10 @@
 <script lang="ts">
   // The plan for what was dropped: what each thing is and where it will go, shown before
-  // anything is copied. Each row can be sent somewhere else or left out.
+  // anything is copied. Each row can be sent somewhere else or left out, and a game that was
+  // dropped with a patch for it can be patched on the way.
   import { count, formatSize } from './format.ts'
   import { app, setRecognise, startAdd } from './store.svelte.ts'
-  import type { Decision, Kind, Place, PlanItem, Style } from './types.ts'
+  import type { Decision, Fit, Kind, PatchChoice, Place, PlanItem, Style } from './types.ts'
   import Icon from './Icon.svelte'
 
   const ICONS: Record<Kind, string> = {
@@ -18,6 +19,7 @@
     picture: 'image',
     video: 'film',
     theme: 'palette',
+    patch: 'patch',
     unknown: 'file',
   }
   const PLACES: { value: Place; name: string }[] = [
@@ -45,15 +47,25 @@
   const SKIP = 'skip'
   const AUTO = 'auto'
   const INTO = 'into:'
+  const UNPATCHED = 'none'
+  // What is said of a patch that is applied on the way, by how sure it is that it fits.
+  const FITS: Record<Fit, string> = {
+    fits: 'It fits this game.',
+    untried: 'It is tried on the game once that is unpacked; if it does not fit, the game is not copied.',
+    unchecked: 'Nothing in it says which game it is for, so make sure it is for this version.',
+  }
 
   // What the user chose for the rows of the plans shown so far, by plan and row.
   let chosen = $state<Record<string, string>>({})
   let places = $state<Record<string, Place>>({})
+  let patches = $state<Record<string, number | null>>({})
   let go: HTMLButtonElement | undefined = $state()
 
   const plan = $derived(app.plan)
   const key = (item: PlanItem) => `${plan?.id}/${item.id}`
-  const recognised = (item: PlanItem) => item.kind !== 'unknown'
+  // A patch that fits no game here is not something the PSP uses: like what is not recognised,
+  // it is copied only if the user chooses a folder for it.
+  const recognised = (item: PlanItem) => item.kind !== 'unknown' && item.kind !== 'patch'
 
   /** Where a row goes: `auto` (where it belongs), `into:<folder>` (as it is) or `skip`. */
   function choice(item: PlanItem): string {
@@ -70,10 +82,24 @@
     return [...FOLDERS, ...extra.map((folder): [string, string] => [folder, folder])]
   }
 
+  /** The patch a game is patched with on its way, if any: only where it goes to its own place. */
+  function patchOf(item: PlanItem): PatchChoice | null {
+    if (choice(item) !== AUTO) return null
+    const id = key(item) in patches ? patches[key(item)] : item.patch
+    return item.patches.find((patch) => patch.id === id) ?? null
+  }
+  // A patched game has the size the patch gives it, and is a plain ISO whatever it was before:
+  // it replaces the file of that name.
+  const sizeOf = (item: PlanItem) => patchOf(item)?.size ?? item.size
+  const replacesOf = (item: PlanItem) => {
+    const patch = patchOf(item)
+    return patch ? Number(patch.replaces) : item.replaces
+  }
+
   const copied = $derived(plan?.items.filter((item) => choice(item) !== SKIP) ?? [])
-  const size = $derived(copied.reduce((sum, item) => sum + item.size, 0))
+  const size = $derived(copied.reduce((sum, item) => sum + sizeOf(item), 0))
   const short = $derived(plan && size > plan.free ? size - plan.free : 0)
-  const replaced = $derived(copied.reduce((sum, item) => sum + item.replaces, 0))
+  const replaced = $derived(copied.reduce((sum, item) => sum + replacesOf(item), 0))
 
   // A plugin is written into the plugin list of the PSP's custom firmware. Where the stick does
   // not show which one that is, the user says.
@@ -98,6 +124,7 @@
         skip: c === SKIP,
         folder: c.startsWith(INTO) ? c.slice(INTO.length) : null,
         place: item.place ? (places[key(item)] ?? item.place) : null,
+        patch: patchOf(item)?.id ?? null,
       }
     })
     void startAdd(decisions, asks ? style : null)
@@ -127,21 +154,28 @@
         {#each plan.items as item (item.id)}
           {@const c = choice(item)}
           {@const into = folders(item)}
+          {@const patch = patchOf(item)}
+          {@const replaces = replacesOf(item)}
           <div class="item" class:left={c === SKIP}>
             <span class="glyph" class:unknown={!recognised(item)}><Icon name={ICONS[item.kind]} size={18} stroke={1.8} /></span>
             <div class="about">
               <p class="name clip selectable" title={item.source}>{item.name}</p>
               <p class="sub clip">
-                {item.what}{item.files > 0 ? ` · ${formatSize(item.size)}` : ''}{item.files > 1 ? ` · ${count(item.files, 'file')}` : ''}
+                {item.what}{item.files > 0 ? ` · ${formatSize(sizeOf(item))}` : ''}{item.files > 1 ? ` · ${count(item.files, 'file')}` : ''}
               </p>
               {#if item.problem}
                 <p class="line problem"><Icon name="warn" size={13} />{item.problem}</p>
               {:else if item.note}
                 <p class="line" title={item.note}>{item.note}</p>
               {/if}
-              {#if item.replaces > 0 && c !== SKIP}
+              {#if patch}
+                <p class="line" class:patched={patch.fit === 'fits'} class:replace={patch.fit === 'unchecked'}>
+                  <Icon name={patch.fit === 'unchecked' ? 'warn' : 'patch'} size={13} />Patched with {patch.name}. {FITS[patch.fit]}
+                </p>
+              {/if}
+              {#if replaces > 0 && c !== SKIP}
                 <p class="line replace">
-                  <Icon name="warn" size={13} />Replaces {item.replaces === 1 && item.files <= 1 ? 'the one already on the PSP' : `${count(item.replaces, 'file')} already on the PSP`}
+                  <Icon name="warn" size={13} />Replaces {replaces === 1 && item.files <= 1 ? 'the one already on the PSP' : `${count(replaces, 'file')} already on the PSP`}
                 </p>
               {/if}
             </div>
@@ -169,6 +203,20 @@
                 {/if}
                 <option value={SKIP}>Do not copy</option>
               </select>
+              {#if item.patches.length > 0 && c === AUTO}
+                <select
+                  class="choice"
+                  aria-label="Patch for {item.name}"
+                  title={patch?.name}
+                  value={patch ? String(patch.id) : UNPATCHED}
+                  onchange={(e) => (patches[key(item)] = e.currentTarget.value === UNPATCHED ? null : Number(e.currentTarget.value))}
+                >
+                  <option value={UNPATCHED}>No patch</option>
+                  {#each item.patches as offered (offered.id)}
+                    <option value={String(offered.id)}>Patch: {offered.name}</option>
+                  {/each}
+                </select>
+              {/if}
               {#if item.place && c === AUTO}
                 <select
                   class="choice"
@@ -312,7 +360,7 @@
   }
   .line {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     gap: 6px;
     margin-top: 2px;
     font-size: 12.5px;
@@ -323,6 +371,9 @@
   }
   .replace {
     color: var(--warn);
+  }
+  .patched {
+    color: var(--accent);
   }
   .where {
     display: grid;

@@ -1,11 +1,11 @@
 [package]
 name = "psp-manager"
-version = "0.1.0"
+version = "0.2.0"
 description = "PSP-Manager: see what is on your PSP and add to it by dropping files in"
 authors = ["Mahir Hassan"]
 license = "GPL-3.0-or-later"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.93"
 
 [lib]
 name = "psp_manager_lib"
@@ -22,11 +22,21 @@ serde_json = "1"
 # CSO disc images (deflate) and zip archives.
 flate2 = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# 7z archives, with the methods 7-Zip offers for them: LZMA, LZMA2, PPMd and BZip2. Written in
+# Rust all the way down, so the build needs no C compiler. Without `aes256`: an archive with a
+# password is refused with a message, not asked for its password.
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["ppmd", "bzip2"] }
+# The LZMA2 unpacker (sevenz-rust2 uses it too), for patches made with `xdelta3 -S lzma`.
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "optimization"] }
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Storage_FileSystem",
 ] }
+
+[dev-dependencies]
+# The tests also write 7z archives of their own.
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["ppmd", "bzip2", "compress"] }
 
 [profile.release]
 codegen-units = 1

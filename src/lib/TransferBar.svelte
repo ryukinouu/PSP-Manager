@@ -1,5 +1,6 @@
 <script lang="ts">
-  // The copy that is running: what is being copied, how far it is, and a way to stop it.
+  // The copy that is running: what is being copied (or patched), how far it is, and a way to
+  // stop it.
   import { formatSize, percent } from './format.ts'
   import { app, cancelTransfer } from './store.svelte.ts'
   import Icon from './Icon.svelte'
@@ -10,14 +11,14 @@
 
 {#if t}
   <div class="bar" role="status" aria-live="off">
-    <span class="mark"><Icon name={t.out ? 'download' : 'arrow-right'} size={16} /></span>
+    <span class="mark"><Icon name={t.patch ? 'patch' : t.out ? 'download' : 'arrow-right'} size={16} /></span>
     <div class="about">
-      <p class="what clip">{t.out ? 'Copying to your computer' : 'Copying to the PSP'}: <strong>{t.item}</strong></p>
+      <p class="what clip">{t.patch ? 'Patching' : t.out ? 'Copying to your computer' : 'Copying to the PSP'}: <strong>{t.item}</strong></p>
       <div class="track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(part)}>
         <span style:width="{part}%"></span>
       </div>
       <p class="numbers">
-        <span>{t.count > 1 ? `${Math.min(t.index + 1, t.count)} of ${t.count} · ` : ''}{formatSize(t.done)} of {formatSize(t.total)}</span>
+        <span>{t.count > 1 ? `${Math.min(t.index, t.count)} of ${t.count} · ` : ''}{formatSize(t.done)} of {formatSize(t.total)}</span>
         <span>{Math.round(part)}%</span>
       </p>
     </div>

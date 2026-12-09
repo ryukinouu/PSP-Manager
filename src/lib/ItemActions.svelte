@@ -1,15 +1,26 @@
 <script lang="ts">
   // What can be done with one thing on the stick: show it in File Explorer, copy it to the
-  // computer, delete it.
-  import { app, copyOut, remove, reveal } from './store.svelte.ts'
+  // computer, delete it; and for a game's disc image, apply a patch to it.
+  import { app, copyOut, patchGame, remove, reveal } from './store.svelte.ts'
   import Icon from './Icon.svelte'
 
-  let { rel, title, locked = false }: { rel: string; title: string; locked?: boolean } = $props()
+  let { rel, title, locked = false, patchable = false }: { rel: string; title: string; locked?: boolean; patchable?: boolean } = $props()
 
   const busy = $derived(app.transfer?.state === 'running')
 </script>
 
 <div class="actions">
+  {#if patchable}
+    <button
+      class="btn btn-quiet btn-s btn-icon"
+      title="Apply a patch (a translation, a fix)…"
+      aria-label="Apply a patch to {title}"
+      disabled={busy || app.patchPlanning}
+      onclick={() => patchGame(rel)}
+    >
+      <Icon name="patch" size={15} />
+    </button>
+  {/if}
   <button class="btn btn-quiet btn-s btn-icon" title="Show in File Explorer" aria-label="Show {title} in File Explorer" onclick={() => reveal(rel)}>
     <Icon name="external" size={15} />
   </button>

@@ -1,10 +1,11 @@
 // Tries the built program from end to end, without a PSP: makes a stand-in memory stick and a
 // folder of things to add (src-tauri/src/standin.rs), starts out/PSP-Manager.exe on them with
 // its window off the screen, and works it through WebView2's debugging port the way a person
-// would: looks at each page, drops files, copies, switches plugins, deletes.
+// would: looks at each page, drops files, copies, switches plugins, deletes, patches a game.
 //   npm run exe && npm run e2e
 // Pictures of what the window showed are left in out/e2e. What it cannot do: drag from File
-// Explorer (the drop is handed to the window directly) and the folder dialogs.
+// Explorer (the drop is handed to the window directly) and the file and folder dialogs (the
+// patch a person would choose in one is handed to the window directly too).
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -278,6 +279,91 @@ try {
   await page.run(`t.click('[role=alertdialog] .btn-primary')`)
   await page.until(`!t.texts('.card h2').includes('Tidal Echo')`, 'the game to go')
   check('then the file is gone', !existsSync(on('ISO/Tidal Echo.zso')))
+
+  console.log('\nA game in a 7z archive, and a game with its patch')
+  await page.go('Overview')
+  const before7z = files(stick)
+  await page.run(`void pspManagerDrop(${JSON.stringify(['Paper Kingdoms (USA).7z', 'Hoshi no Michi (Japan).iso', 'Star Road English v1.0.xdelta'].map(d))})`)
+  await page.until(`document.querySelector('.dialog')`, 'the plan')
+  const packed = await page.run(`[...document.querySelectorAll('.dialog .item')].map((row) => ({
+    name: row.querySelector('.name').textContent.trim(),
+    what: row.querySelector('.sub').textContent.replace(/\\s+/g, ' ').trim(),
+    lines: [...row.querySelectorAll('.line')].map((l) => l.textContent.replace(/\\s+/g, ' ').trim()),
+    to: row.querySelector('select')?.selectedOptions[0].textContent.trim(),
+    patches: [...(row.querySelectorAll('select')[1]?.options ?? [])].map((o) => (o.selected ? '> ' : '') + o.textContent.trim()),
+  }))`)
+  for (const row of packed) console.log(`         ${row.name} | ${row.what} | ${row.lines.join('; ')} | → ${row.to}${row.patches.length ? ` | ${row.patches.join(', ')}` : ''}`)
+  same('the patch is no row of its own: there is a row for each game', packed.map((r) => r.name), ['Paper Kingdoms', 'Hoshi no Michi'])
+  const [kingdoms, hoshi] = packed
+  check('a game in a 7z archive is the game inside it', kingdoms?.what.startsWith('PSP game') && kingdoms.to === 'ISO' && kingdoms.lines.includes('Unpacked from Paper Kingdoms (USA).7z; 2 other files in it are not copied') && kingdoms.patches.length === 0, JSON.stringify(kingdoms))
+  check('the patch is offered for the game it fits, and chosen', hoshi?.to === 'ISO' && hoshi.lines.includes('Patched with Star Road English v1.0.xdelta. It fits this game.'), JSON.stringify(hoshi))
+  same('the game can still be copied without it', hoshi?.patches, ['No patch', '> Patch: Star Road English v1.0.xdelta'])
+  await page.shot('5b-plan-7z-and-patch')
+  await page.run(`t.click('.dialog .btn-primary')`)
+  await page.until(`t.toasts().some((text) => text.startsWith('Added 2'))`, 'the copy to finish', 60_000)
+  same('exactly the two games are new on the stick', files(stick).filter((file) => !before7z.includes(file)).sort(), ['ISO/Hoshi no Michi (Japan).iso', 'ISO/Paper Kingdoms (USA).iso'])
+  const translated = readFileSync(on('ISO/Hoshi no Michi (Japan).iso'))
+  const original = readFileSync(d('Hoshi no Michi (Japan).iso'))
+  check('the game was patched on the way: its title is the patch\'s, the rest is the game', translated.length === original.length && translated.includes('Star Road') && !translated.includes('Hoshi no Michi'))
+  check('the game on the computer is as it was', original.includes('Hoshi no Michi') && !original.includes('Star Road'))
+  await page.go('Games')
+  await page.until(`t.texts('.card h2').includes('Star Road') && t.texts('.card h2').includes('Paper Kingdoms')`, 'the new games to be listed')
+  same('both are games the app can read, the patched one under its new title', await page.run(`t.texts('.card').filter((card) => /^(Paper Kingdoms|Star Road)/.test(card)).map((card) => card.split(' ISO ')[0])`), ['Paper Kingdoms ULUS10336', 'Star Road ULJM05500'])
+  await page.until(`[...document.querySelectorAll('.card img')].every((i) => i.complete && i.naturalWidth === 144)`, 'the new games\' icons')
+
+  console.log('\nPatching a game that is on the stick')
+  same('a disc image can be patched; a PS1 game and a film cannot', await page.run(`['Amber Quest', 'Lumen Drift', 'Starfall Tactics', 'Harbour Lights'].map((title) => Boolean(t.find('.card', title).querySelector('[aria-label^="Apply a patch"]')))`), [true, true, false, false])
+  // A person presses that button and chooses the patch in a file dialog, which this run cannot
+  // work. The path is handed over as the dialog would hand it.
+  const patchDialog = '[aria-labelledby=patch-title]'
+  const choosePatch = async (name) => {
+    await page.run(`void pspManagerPatch('ISO/Amber Quest.cso', ${JSON.stringify(d(name))})`)
+    await page.until(`document.querySelector('${patchDialog}')`, 'what the patch would do')
+    return page.run(`t.texts('${patchDialog} h2, ${patchDialog} .name, ${patchDialog} .line')`)
+  }
+  same('a patch for another game is refused before anything is written', await choosePatch('Other Game.xdelta'), [
+    'Patch Amber Quest',
+    'Other Game.xdelta',
+    'This patch does not fit this game. It is for another version or region of it.',
+  ])
+  same('and cannot be applied', await page.run(`t.find('${patchDialog} .btn-primary').disabled`), true)
+  await page.run(`t.click('${patchDialog} .btn-ghost', 'Cancel')`)
+  await page.until(`!document.querySelector('${patchDialog}')`, 'the dialog to close')
+
+  const amber = readFileSync(on('ISO/Amber Quest.cso'))
+  const shown = await choosePatch('Ember Quest 1.1.zip')
+  same('a patch is found in its zip, tried on the packed game, and the game is kept unless asked', shown.slice(0, 4).concat(shown.slice(5)), [
+    'Patch Amber Quest',
+    'ember quest.ppf',
+    'It fits this game.',
+    'Amber Quest (patched).iso',
+    'Delete the unpatched game afterwards',
+    'Amber Quest.cso stays as it is, so you can go back to it.',
+  ])
+  await page.shot('5c-patch')
+  await page.run(`t.click('${patchDialog} .btn-primary')`)
+  await page.until(`t.toasts().some((text) => text.startsWith('Patched Amber Quest'))`, 'the patching to finish', 60_000)
+  same('it says where the patched game is', await page.run(`t.toasts().filter((text) => text.startsWith('Patched'))`), ['Patched Amber Quest. It is on the PSP as Amber Quest (patched).iso; the unpatched game is still there.'])
+  const ember = readFileSync(on('ISO/Amber Quest (patched).iso'))
+  check('the patched game is a plain ISO with the patch\'s changes', ember.subarray(0x8001, 0x8006).toString() === 'CD001' && ember.includes('Ember Quest') && !ember.includes('Amber Quest'))
+  check('the unpatched game is untouched', readFileSync(on('ISO/Amber Quest.cso')).equals(amber))
+  await page.until(`t.texts('.card h2').includes('Ember Quest')`, 'the patched game to be listed')
+  same('both are shown, each with its title and kind', await page.run(`t.texts('.card').filter((card) => /^(Amber|Ember) Quest/.test(card)).map((card) => card.split(' ').slice(0, 4).join(' '))`), ['Amber Quest ULES01432 CSO', 'Ember Quest ULES01432 ISO'])
+  await page.until(`[...document.querySelectorAll('.card img')].every((i) => i.complete && i.naturalWidth === 144)`, 'the patched game\'s icon')
+
+  // Asked for, the patched game takes the game's place: the packed game goes once the patched
+  // one is complete.
+  await choosePatch('Ember Quest 1.1.zip')
+  await page.run(`t.click('${patchDialog} .switch')`)
+  await page.until(`t.find('${patchDialog} .switch').getAttribute('aria-checked') === 'true'`, 'the switch to turn on')
+  same('then it says what is deleted, and what the patched game is called', await page.run(`t.texts('${patchDialog} .name, ${patchDialog} .line').filter((text) => text.includes('Amber Quest'))`), [
+    'Amber Quest.iso',
+    'Amber Quest.cso is deleted once the patched game is complete. Until then both need room on the PSP.',
+  ])
+  await page.run(`t.click('${patchDialog} .btn-primary')`)
+  await page.until(`t.toasts().filter((text) => text.startsWith('Patched Amber Quest')).some((text) => text === 'Patched Amber Quest.')`, 'the patching to finish', 60_000)
+  same('the patched game is there and the packed one is gone', files(stick).filter((file) => file.includes('Amber Quest')).sort(), ['ISO/Amber Quest (patched).iso', 'ISO/Amber Quest.iso'])
+  check('and it is the same patched game', readFileSync(on('ISO/Amber Quest.iso')).equals(ember))
 
   console.log('\nAll files, and a drop with recognising off')
   await page.go('All files')

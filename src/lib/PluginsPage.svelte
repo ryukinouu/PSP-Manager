@@ -84,7 +84,7 @@
     <div class="empty">
       <Icon name="cable" size={30} stroke={1.5} />
       <strong>No plugins on this PSP</strong>
-      <span>Drop a .prx file, a plugin's folder or its zip. It is copied to SEPLUGINS and added to the plugin list for you.</span>
+      <span>Drop a .prx file, a plugin's folder, or its zip or 7z. It is copied to SEPLUGINS and added to the plugin list for you.</span>
     </div>
   {/if}
 

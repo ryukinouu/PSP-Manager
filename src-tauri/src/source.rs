@@ -1,9 +1,11 @@
 //! What the user drops on the window, as a tree of files: a file, a folder with everything in
-//! it, or the inside of a zip archive. The rest of the app does not care which.
+//! it, or the inside of a zip or 7z archive. The rest of the app does not care which.
 
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+
+use crate::sevenz;
 
 /// Where a file's bytes come from.
 #[derive(Debug, Clone, PartialEq)]
@@ -11,6 +13,19 @@ pub enum Src {
     File(PathBuf),
     /// One file of a zip archive, by its number in the archive.
     Zip { archive: PathBuf, index: usize },
+    /// One file of a 7z archive, by its number in the archive.
+    SevenZ { archive: PathBuf, index: usize },
+}
+
+/// Why an archive cannot be looked into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// Its files (or their names too) are locked with a password.
+    Password,
+    /// It is packed in a way this app cannot unpack; the method's name.
+    Method(String),
+    /// It is not an archive, or a damaged one.
+    Damaged,
 }
 
 /// A file or folder of what was dropped.
@@ -65,32 +80,69 @@ impl Node {
         Ok(node)
     }
 
-    /// The inside of a zip archive, as a folder named after the archive.
-    pub fn from_zip(path: &Path) -> io::Result<Node> {
-        let mut archive = zip::ZipArchive::new(File::open(path)?).map_err(io::Error::other)?;
-        if archive.len() > MAX_FILES {
-            return Err(too_many());
+    /// An empty folder named after an archive, for what is in the archive.
+    fn for_archive(path: &Path) -> Node {
+        Node::new_folder(path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), None)
+    }
+
+    /// Puts one entry of an archive into the tree, at the path it has in the archive. A path
+    /// that would lead out of the folder the archive is unpacked into is left out.
+    fn add_entry(&mut self, inside: &str, folder: bool, size: u64, src: Src) {
+        let parts: Vec<&str> = inside.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".").collect();
+        if parts.iter().any(|part| *part == ".." || part.contains(':')) {
+            return;
         }
-        let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut root = Node::new_folder(stem, None);
+        let Some((last, folders)) = parts.split_last() else { return };
+        let mut at = self;
+        for part in folders {
+            at = at.folder_named(part);
+        }
+        if folder {
+            at.folder_named(last);
+        } else {
+            at.children.push(Node { name: last.to_string(), folder: false, size, src: Some(src), path: None, children: Vec::new() });
+        }
+    }
+
+    /// The inside of a zip archive, as a folder named after the archive.
+    pub fn from_zip(path: &Path) -> Result<Node, Problem> {
+        let mut archive = File::open(path).ok().and_then(|file| zip::ZipArchive::new(file).ok()).ok_or(Problem::Damaged)?;
+        if archive.len() > MAX_FILES {
+            return Err(Problem::Damaged);
+        }
+        let mut root = Node::for_archive(path);
         for index in 0..archive.len() {
-            // A file that needs a password cannot be opened; `by_index_raw` still tells its name.
-            let entry = archive.by_index_raw(index).map_err(io::Error::other)?;
+            // A file that needs a password cannot be opened; `by_index_raw` still tells of it.
+            let entry = archive.by_index_raw(index).map_err(|_| Problem::Damaged)?;
+            if entry.encrypted() {
+                return Err(Problem::Password);
+            }
             let Some(inside) = entry.enclosed_name() else { continue };
-            let parts: Vec<String> = inside.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
-            let Some((last, folders)) = parts.split_last() else { continue };
-            let mut at = &mut root;
-            for part in folders {
-                at = at.folder_named(part);
-            }
-            if entry.is_dir() {
-                at.folder_named(last);
-            } else {
-                let src = Src::Zip { archive: path.into(), index };
-                at.children.push(Node { name: last.clone(), folder: false, size: entry.size(), src: Some(src), path: None, children: Vec::new() });
-            }
+            root.add_entry(&inside.to_string_lossy(), entry.is_dir(), entry.size(), Src::Zip { archive: path.into(), index });
         }
         Ok(root)
+    }
+
+    /// The inside of a 7z archive, as a folder named after the archive.
+    pub fn from_7z(path: &Path) -> Result<Node, Problem> {
+        let entries = sevenz::list(path)?;
+        if entries.len() > MAX_FILES {
+            return Err(Problem::Damaged);
+        }
+        let mut root = Node::for_archive(path);
+        for (index, entry) in entries.into_iter().enumerate() {
+            root.add_entry(&entry.name, entry.folder, entry.size, Src::SevenZ { archive: path.into(), index });
+        }
+        Ok(root)
+    }
+
+    /// The inside of an archive, if `ext` is the extension of a kind this app opens.
+    pub fn from_archive(path: &Path, ext: &str) -> Option<Result<Node, Problem>> {
+        match ext {
+            "zip" => Some(Node::from_zip(path)),
+            "7z" => Some(Node::from_7z(path)),
+            _ => None,
+        }
     }
 
     fn folder_named(&mut self, name: &str) -> &mut Node {
@@ -145,6 +197,7 @@ pub fn head(src: &Src, max: usize) -> Vec<u8> {
             let read = entry.take(max as u64).read_to_end(&mut bytes);
             read
         }),
+        Src::SevenZ { archive, index } => return sevenz::head(archive, *index, max),
     };
     if read.is_err() {
         bytes.clear();
@@ -163,7 +216,8 @@ pub fn split_name(name: &str) -> (&str, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::{put, scratch, zip};
+    use crate::fixtures::{self, fixture};
+    use crate::testkit::{put, scratch, sevenz, zip};
 
     #[test]
     fn a_folder_becomes_a_tree() {
@@ -195,6 +249,33 @@ mod tests {
         assert!(Node::from_zip(&dir.join("missing.zip")).is_err());
         std::fs::write(dir.join("broken.zip"), b"not a zip").unwrap();
         assert!(Node::from_zip(&dir.join("broken.zip")).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_7z_archive_becomes_a_tree() {
+        let node = Node::from_7z(&fixture("7z/tool.7z")).unwrap();
+        assert_eq!(node.name, "tool");
+        let mut files: Vec<(String, u64)> = node.files().into_iter().map(|(path, file)| (path, file.size)).collect();
+        files.sort();
+        assert_eq!(files, [("Tool/EBOOT.PBP".to_string(), fixtures::tool().len() as u64), ("Tool/data/empty.txt".to_string(), 0), ("Tool/data/font.bin".to_string(), 3000)]);
+        let tool = &node.children[0];
+        assert!(tool.children.iter().any(|child| child.folder && child.name == "saves"), "an empty folder is kept");
+        assert!(tool.path.is_none() && tool.file("EBOOT.PBP").unwrap().path.is_none());
+        assert_eq!(head(tool.file("eboot.pbp").unwrap().src.as_ref().unwrap(), 4), b"\0PBP");
+
+        // The same tree whichever kind of archive it is, by the archive's extension.
+        let dir = scratch("source-7z");
+        let entries: [(&str, &[u8]); 3] = [("Tool/EBOOT.PBP", b"\0PBP data"), ("Tool/data/a.bin", b"12345"), ("readme.txt", b"hi")];
+        zip(&dir.join("a.zip"), &entries);
+        sevenz(&dir.join("a.7z"), &entries, true);
+        let tree = |name: &str, ext: &str| Node::from_archive(&dir.join(name), ext).unwrap().unwrap().files().into_iter().map(|(path, file)| (path, file.size)).collect::<Vec<_>>();
+        assert_eq!(tree("a.zip", "zip"), tree("a.7z", "7z"));
+        assert!(Node::from_archive(&dir.join("a.zip"), "rar").is_none());
+
+        assert_eq!(Node::from_7z(&fixture("7z/password.7z")).err(), Some(Problem::Password));
+        assert_eq!(Node::from_7z(&dir.join("missing.7z")).err(), Some(Problem::Damaged));
+        assert_eq!(Node::from_7z(&dir.join("a.zip")).err(), Some(Problem::Damaged));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

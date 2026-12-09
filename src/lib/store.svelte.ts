@@ -1,9 +1,10 @@
 // What the window knows and what it can do: the memory sticks, the one being shown and what is
-// on it, the plan for a drop, and the copy in progress. The pages read `app` and call these.
+// on it, the plan for a drop, the patch chosen for a game, and the copy in progress. The pages
+// read `app` and call these.
 
 import * as api from './api.ts'
 import { count } from './format.ts'
-import type { Decision, Entry, Item, Library, Page, Place, Plan, Progress, Section, Stick, Style } from './types.ts'
+import type { Decision, Entry, Item, Library, Page, PatchPlan, Place, Plan, Progress, Section, Stick, Style } from './types.ts'
 import { confirm, errorText, toast } from './ui.svelte.ts'
 
 export const app = $state({
@@ -26,6 +27,9 @@ export const app = $state({
   planning: false,
   /** The paths of the plan being shown, to plan them again when the setting changes. */
   planned: [] as string[],
+  /** The patch chosen for a game on the stick, being shown; true while it is looked at. */
+  patching: null as PatchPlan | null,
+  patchPlanning: false,
   transfer: null as Progress | null,
   /** Files are being dragged over the window. */
   dragging: false,
@@ -51,6 +55,7 @@ function setSticks(sticks: Stick[]) {
   if (current) return
   // The stick that was shown is gone (the PSP left USB mode): show another, or the welcome.
   app.plan = null
+  app.patching = null
   app.stick = null
   app.library = null
   app.entries = null
@@ -181,15 +186,58 @@ export function cancelTransfer() {
   void api.cancelTransfer()
 }
 
+// ---- patching a game that is on the stick -----------------------------------------------------
+
+/** The patching that is running: the game's title, and what the patched game is called if the
+ *  unpatched one is kept. */
+let patchRun: { title: string; beside: string | null } | null = null
+
+/** Asks for a patch for a game on the stick (or takes the one at `path`), and shows what
+ *  applying it would do. Nothing is written until the user agrees to it. */
+export async function patchGame(rel: string, path?: string) {
+  const root = app.stick?.root
+  if (!root) return
+  if (app.transfer?.state === 'running') return toast('Wait for the copy that is running to finish.', 'error')
+  try {
+    const picked = path ?? (await api.pickPatch())
+    if (picked === null) return
+    app.patchPlanning = true
+    app.patching = await api.planPatch(root, rel, picked)
+  } catch (e) {
+    failed(e)
+  } finally {
+    app.patchPlanning = false
+  }
+}
+
+/** Applies a patch of the plan on screen. `replace`: the unpatched game is deleted once the
+ *  patched one is complete; otherwise the patched game is a new file beside it. */
+export async function startPatch(patch: number, replace: boolean) {
+  const root = app.stick?.root
+  const plan = app.patching
+  if (!root || !plan) return
+  app.patching = null
+  patchRun = { title: plan.title, beside: replace ? null : plan.beside }
+  try {
+    await api.startPatch(root, plan.id, patch, replace)
+  } catch (e) {
+    patchRun = null
+    failed(e)
+  }
+}
+
 function onTransfer(progress: Progress) {
   if (progress.state === 'running') {
     app.transfer = progress
     return
   }
+  const patched = patchRun
+  patchRun = null
   if (progress.state === 'done') {
-    toast(progress.out ? `Copied ${count(progress.count, 'thing')} to your computer.` : `Added ${count(progress.count, 'thing')} to the PSP.`)
+    if (patched) toast(patched.beside ? `Patched ${patched.title}. It is on the PSP as ${patched.beside}; the unpatched game is still there.` : `Patched ${patched.title}.`)
+    else toast(progress.out ? `Copied ${count(progress.count, 'thing')} to your computer.` : `Added ${count(progress.count, 'thing')} to the PSP.`)
   } else if (progress.state === 'cancelled') {
-    toast('The copy was stopped. What was already copied stays.')
+    toast(patched ? 'The patching was stopped. The game is as it was.' : 'The copy was stopped. What was already copied stays.')
   } else {
     toast(progress.error ?? 'The copy failed.', 'error')
   }
@@ -283,5 +331,6 @@ export function start(): () => void {
   return () => unlisten.forEach((u) => u.then((stop) => stop()))
 }
 
-/** For automated tests of the built app: the same as dropping these paths on the window. */
-;(window as unknown as { pspManagerDrop: typeof add }).pspManagerDrop = add
+/** For automated tests of the built app: the same as dropping these paths on the window, and
+ *  the same as choosing the patch at a path for a game (which a person does in a file dialog). */
+Object.assign(window, { pspManagerDrop: add, pspManagerPatch: patchGame })

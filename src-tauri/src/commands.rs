@@ -8,7 +8,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::core::{Core, PlanView, Scan};
+use crate::core::{Core, PatchView, PlanView, Scan};
 use crate::library::Entry;
 use crate::plugins::{Place, Style};
 use crate::stick::Stick;
@@ -91,6 +91,32 @@ pub async fn plan_add(core: State<'_, Core>, root: String, paths: Vec<String>, h
 pub async fn start_add(app: AppHandle, core: State<'_, Core>, root: String, plan: u64, decisions: Vec<Decision>) -> Result<(), String> {
     let core = core.inner().clone();
     off_thread(move || core.start_add(&root, plan, &decisions, move |progress| drop(app.emit("transfer", progress)))).await
+}
+
+/// Asks for the patch to apply to a game that is on the PSP: a patch file, or an archive that
+/// holds one. `None` if the user closed the dialog.
+#[tauri::command]
+pub async fn pick_patch(app: AppHandle) -> Result<Option<String>, String> {
+    let dialog = app
+        .dialog()
+        .file()
+        .set_title("Choose the patch for this game")
+        .add_filter("Patches (xdelta, BPS, PPF) and archives with one", &["xdelta", "xdelta3", "vcdiff", "delta", "bps", "ppf", "zip", "7z"])
+        .add_filter("All files", &["*"]);
+    off_thread(move || Ok(dialog.blocking_pick_file().and_then(|path| path.into_path().ok()).map(|path| path.to_string_lossy().into_owned()))).await
+}
+
+/// Looks at a patch for a game that is on the PSP. Nothing is written yet.
+#[tauri::command]
+pub async fn plan_patch(core: State<'_, Core>, root: String, rel: String, path: String) -> Result<PatchView, String> {
+    let core = core.inner().clone();
+    off_thread(move || core.plan_patch(&root, &rel, &PathBuf::from(path))).await
+}
+
+#[tauri::command]
+pub async fn start_patch(app: AppHandle, core: State<'_, Core>, root: String, plan: u64, patch: usize, replace: bool) -> Result<(), String> {
+    let core = core.inner().clone();
+    off_thread(move || core.start_patch(&root, plan, patch, replace, move |progress| drop(app.emit("transfer", progress)))).await
 }
 
 /// Asks where on this computer to copy things from the PSP, and starts the copy. False if the

@@ -85,8 +85,8 @@
       <h2>Drop files anywhere in this window</h2>
       <p>
         {#if app.recognise}
-          Games, saves, plugins, homebrew, music, pictures, videos, or a zip of them. Each goes where the PSP looks for it, and you see
-          the plan before anything is copied.
+          Games, saves, plugins, homebrew, music, pictures, videos, or a zip or 7z of them. Each goes where the PSP looks for it, and
+          you see the plan before anything is copied. Drop a patch with its game to patch it on the way.
         {:else}
           Recognising files is off: what you drop is copied as it is, into the folder you choose.
         {/if}

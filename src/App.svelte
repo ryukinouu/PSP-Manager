@@ -1,6 +1,6 @@
 <script lang="ts">
   // The window: the sidebar, the page it shows, and what floats above them (the plan for a
-  // drop, the copy in progress, messages, the confirmation dialog).
+  // drop, the patch for a game, the copy in progress, messages, the confirmation dialog).
   import { onMount } from 'svelte'
   import { app, start } from './lib/store.svelte.ts'
   import Sidebar from './lib/Sidebar.svelte'
@@ -11,6 +11,7 @@
   import FilesPage from './lib/FilesPage.svelte'
   import SettingsPage from './lib/SettingsPage.svelte'
   import PlanDialog from './lib/PlanDialog.svelte'
+  import PatchDialog from './lib/PatchDialog.svelte'
   import TransferBar from './lib/TransferBar.svelte'
   import DropOverlay from './lib/DropOverlay.svelte'
   import Toasts from './lib/Toasts.svelte'
@@ -62,6 +63,7 @@
 
 <TransferBar />
 <PlanDialog />
+<PatchDialog />
 <DropOverlay />
 <Toasts />
 <ConfirmDialog />
