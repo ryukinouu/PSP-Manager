@@ -280,6 +280,12 @@ token for that repository with **Contents: Read and write**, as PSP-Projector us
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE). Parts made by others (the 7z libraries, and the two xdelta
+Copyright (C) 2026 Mahir Hassan. PSP-Manager is free software: you can share and change it under the GNU General Public License, version 3 or
+(at your option) any later version. See [LICENSE](LICENSE).
+
+The licence covers the code, not the Raven Suite name, the raven logo or the apps' names and
+icons: see [TRADEMARKS.md](TRADEMARKS.md).
+
+Parts made by others (the 7z libraries, and the two xdelta
 decoders that follow xdelta3's) are under their own licences: see
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
