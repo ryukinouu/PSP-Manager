@@ -4,7 +4,7 @@ FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends 7zip xdelta3 gcc g++ make libc6-dev liblzma-dev ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
-# xdelta3 as it is today (3.1.0), beside the older one: the two write their patches differently.
+# xdelta3 3.1.0, beside the older one: the two write their patches differently.
 RUN curl -fsSL https://github.com/jmacd/xdelta-gpl/releases/download/v3.1.0/xdelta3-3.1.0.tar.gz | tar xz -C /tmp \
  && cd /tmp/xdelta3-3.1.0 && ./configure --quiet && make -s xdelta3 \
  && cp xdelta3 /usr/local/bin/xdelta3-3.1 && rm -rf /tmp/xdelta3-3.1.0
