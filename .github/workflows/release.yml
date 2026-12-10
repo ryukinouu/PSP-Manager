@@ -5,8 +5,7 @@ name: Linux and macOS builds
 # manage-v0.3.0 in the public ryukinouu/raven-suite-releases, where the Windows program is
 # published by hand (README: Releasing).
 #
-# Only on a tag, or when started by hand (Actions → Run workflow; on a tag that also publishes):
-# this repository is private, and GitHub counts each macOS minute ten times against its quota.
+# Only on a tag, or when started by hand (Actions → Run workflow; on a tag that also publishes).
 
 on:
   push:
@@ -165,7 +164,7 @@ jobs:
           path: dist
           merge-multiple: true
       # The notes are release-notes/v0.3.0.md if there is one, else the tag's message, with the
-      # files' checksums. Lines that link into this private repository are left out.
+      # files' checksums. Lines that link into this repository are left out.
       - name: Notes
         run: |
           tag="$GITHUB_REF_NAME"
