@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use crate::classify::{is_disc, is_theme, media, Kind};
 use crate::disc;
+use crate::isocache;
 use crate::pbp;
 use crate::plugins::{self, Style};
 use crate::sfo::{one_line, Sfo};
@@ -60,6 +61,8 @@ struct Meta {
     category: String,
     icon: bool,
     video: bool,
+    /// A disc image with a PARAM.SFO: its `HRKGMP_VER`, 0 if it has none (see isocache.rs).
+    opnssmp: Option<u32>,
 }
 
 /// Remembered `Meta`, by file; a file whose size or date has changed is read again.
@@ -132,9 +135,20 @@ fn disc_meta(path: &Path) -> Meta {
             category: String::new(),
             icon: info.icon.is_some(),
             video: info.video,
+            opnssmp: info.sfo.as_ref().map(Sfo::hrkgmp_ver),
         },
         None => Meta::default(),
     }
+}
+
+/// What ARK-4's list of games (isocache.rs) needs to know of the disc image at `path`, read the
+/// way the Games page reads it and remembered with it. `None` if it is not a game the app can
+/// read.
+pub fn game(path: &Path, cache: &Cache) -> Option<isocache::Game> {
+    let meta = std::fs::metadata(path).ok()?;
+    let found = cache.get(path, &meta, || disc_meta(path));
+    let stem = || split_name(&path.file_name().unwrap_or_default().to_string_lossy()).0.to_string();
+    Some(isocache::Game { opnssmp: found.opnssmp?, title: found.title.unwrap_or_else(stem) })
 }
 
 fn pbp_meta(path: &Path) -> Meta {
@@ -146,6 +160,7 @@ fn pbp_meta(path: &Path) -> Meta {
         category: sfo.as_ref().map(|s| s.category().to_string()).unwrap_or_default(),
         icon: pbp::icon(&mut file).ok().flatten().is_some(),
         video: false,
+        opnssmp: None,
     }
 }
 

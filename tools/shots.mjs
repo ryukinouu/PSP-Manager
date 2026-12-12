@@ -17,6 +17,7 @@ const README = {
   plan: '?scene=plan',
   patch: '?scene=patch&open=games',
   plugins: '?open=plugins',
+  check: '?scene=failing',
 }
 // The window's own size (src-tauri/tauri.conf.json), less its title bar.
 const SIZE = '1100,689'

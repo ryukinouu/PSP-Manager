@@ -1,8 +1,9 @@
 <script lang="ts">
-  // The first page: how full the stick is and with what, where to drop things, and a way into
-  // each kind of content.
-  import { count, formatSize, percent } from './format.ts'
-  import { app, go, pickAndAdd, refresh } from './store.svelte.ts'
+  // The first page: how full the stick is and with what, where to drop things, a way into each
+  // kind of content, and the stick itself: ARK-4's list of games when it needs a repair, and a
+  // check of the stick.
+  import { checkTime, count, formatSize, listNames, percent, verdict } from './format.ts'
+  import { app, checkStick, go, pickAndAdd, refresh, repairIsoCache } from './store.svelte.ts'
   import type { Item, Page } from './types.ts'
   import Icon from './Icon.svelte'
 
@@ -47,6 +48,12 @@
     { page: 'themes', name: 'Themes', icon: 'palette', n: lib.themes.length, one: 'theme', many: 'themes', size: sum(lib.themes) },
   ])
   const pluginsOn = $derived(lib.plugins.entries.filter((e) => e.enabled).length)
+
+  // A copy or a check is running: the stick is left alone until it ends.
+  const busy = $derived(app.checking !== null || app.transfer?.state === 'running')
+  const last = $derived(app.lastCheck?.root === stick.root ? app.lastCheck.report : null)
+  const found = $derived(last ? verdict(last) : null)
+  const QUICK = 512 * 1024 * 1024
 </script>
 
 <div class="page">
@@ -59,6 +66,25 @@
       <Icon name="refresh" size={15} spin={app.loading} />Refresh
     </button>
   </header>
+
+  {#if app.isoCache}
+    <section class="notice surface" aria-labelledby="isocache-title">
+      <span class="mark"><Icon name="warn" size={21} stroke={1.8} /></span>
+      <div class="words">
+        <h2 id="isocache-title">ARK-4's list of games needs a repair</h2>
+        <p>
+          ARK-4 stores wrong values for {app.isoCache.games.length === 1 ? 'one game' : count(app.isoCache.games.length, 'game')} in its list
+          of games ({listNames(app.isoCache.games)}); this can stop them from starting. Repair sets those values right and changes nothing
+          else. The list as it was is kept beside it.
+        </p>
+      </div>
+      <div class="buttons">
+        <button class="btn btn-primary" disabled={app.repairing || busy} onclick={repairIsoCache}>
+          <Icon name="check" size={15} />Repair
+        </button>
+      </div>
+    </section>
+  {/if}
 
   {#if stick.total > 0}
     <section class="storage surface" aria-label="Storage">
@@ -119,6 +145,37 @@
       </button>
     {/each}
   </div>
+
+  <h2 class="section-title">The memory stick itself</h2>
+  <section class="health surface" aria-labelledby="health-title">
+    <span class="mark"><Icon name="card" size={21} stroke={1.8} /></span>
+    <div class="words">
+      <h2 id="health-title">Check the memory stick</h2>
+      <p>
+        A failing memory stick gives back different data when the same file is read twice, and games on it crash or refuse to start. The
+        check reads what is on it twice and compares; it writes nothing.
+      </p>
+      {#if !stick.folder && used > 0 && !app.checking}
+        <p class="hint">
+          Quick check: {formatSize(Math.min(used, QUICK))}, {checkTime(Math.min(used, QUICK))} through the PSP's cable. Full check: all {formatSize(used)},
+          {checkTime(used)}.
+        </p>
+      {/if}
+      {#if app.checking}
+        <p class="last">Checking… {Math.floor(percent(app.checking.done, app.checking.total))}%</p>
+      {:else if last && found}
+        <p class="last {found.tone}">
+          Last check: <strong>{found.title}</strong>
+          {#if found.tone !== 'none'}in {formatSize(last.compared)}{last.stopped ? ', stopped before the end' : ''}{/if}
+          · <button class="link" onclick={() => (app.checkReport = last)}>See what it found</button>
+        </p>
+      {/if}
+    </div>
+    <div class="buttons">
+      <button class="btn btn-primary" disabled={busy} onclick={() => checkStick(false)}><Icon name="card" size={15} />Quick check</button>
+      <button class="btn btn-ghost" disabled={busy} onclick={() => checkStick(true)}>Full check</button>
+    </div>
+  </section>
 </div>
 
 <style>
@@ -214,12 +271,68 @@
     gap: 8px;
   }
   @container (max-width: 760px) {
-    .drop {
+    .drop,
+    .notice,
+    .health {
       flex-wrap: wrap;
     }
     .words {
       flex-basis: 60%;
     }
+  }
+
+  /* ARK-4's list of games needs a repair: shown only then, at the top, in the warning colour. */
+  .notice {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 14px;
+    padding: 16px 20px;
+    border-color: color-mix(in oklab, var(--warn), transparent 55%);
+    background: linear-gradient(120deg, color-mix(in oklab, var(--warn), transparent 90%), transparent 70%), var(--ink-2);
+  }
+  .notice .mark {
+    background: color-mix(in oklab, var(--warn), transparent 84%);
+    color: var(--warn);
+  }
+
+  .health {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 18px 20px;
+  }
+  .health .mark {
+    background: rgb(255 255 255 / 0.06);
+    color: var(--text-2);
+  }
+  .hint,
+  .last {
+    color: var(--text-2);
+    font-size: 12.5px;
+  }
+  .hint {
+    color: var(--text-3);
+  }
+  .last.bad strong {
+    color: var(--danger);
+  }
+  .last.warn strong {
+    color: var(--warn);
+  }
+  .last.good strong {
+    color: var(--ok);
+  }
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    cursor: pointer;
+  }
+  .link:hover {
+    text-decoration: underline;
   }
 
   .tiles {

@@ -1,7 +1,8 @@
 // Tries the built program from end to end, without a PSP: makes a stand-in memory stick and a
 // folder of things to add (src-tauri/src/standin.rs), starts out/PSP-Manager.exe on them with
 // its window off the screen, and works it through WebView2's debugging port the way a person
-// would: looks at each page, drops files, copies, switches plugins, deletes, patches a game.
+// would: looks at each page, repairs ARK-4's list of games, checks the stick, drops files,
+// copies, switches plugins, deletes, patches a game.
 //   npm run exe && npm run e2e
 // Pictures of what the window showed are left in out/e2e. What it cannot do: drag from File
 // Explorer (the drop is handed to the window directly) and the file and folder dialogs (the
@@ -177,8 +178,51 @@ try {
     'All files',
     'Settings',
   ])
-  await page.shot('1-overview')
 
+  console.log('\nARK-4\'s list of games')
+  // The stand-in's list has leftover values where 0 belongs for two games (standin.rs).
+  const LIST = 'PSP/SYSTEM/ISOCACHE.BIN'
+  const notice = '[aria-labelledby=isocache-title]'
+  const listWas = readFileSync(on(LIST))
+  await page.until(`document.querySelector('${notice}')`, 'the notice about ARK-4\'s list of games')
+  same('the Overview says what is wrong with it, for which games', await page.run(`t.texts('${notice} h2, ${notice} p')`), [
+    'ARK-4\'s list of games needs a repair',
+    'ARK-4 stores wrong values for 2 games in its list of games (Amber Quest and Lumen Drift); this can stop them from starting. Repair sets those values right and changes nothing else. The list as it was is kept beside it.',
+  ])
+  check('nothing is written before Repair is pressed', readFileSync(on(LIST)).equals(listWas) && !existsSync(on(`${LIST}.psp-manager-backup`)))
+  await page.shot('1-overview')
+  await page.run(`t.click('${notice} .btn-primary', 'Repair')`)
+  await page.until(`t.toasts().some((text) => text.startsWith('Repaired'))`, 'the repair')
+  same('it says what it did', await page.run(`t.toasts().filter((text) => text.startsWith('Repaired'))`), [
+    'Repaired ARK-4\'s list of games: 2 games set right. The list as it was is kept beside it.',
+  ])
+  await page.until(`!document.querySelector('${notice}')`, 'the notice to go')
+  const listIs = readFileSync(on(LIST))
+  const changed = [...listIs].flatMap((byte, at) => (byte === listWas[at] ? [] : [at]))
+  // Entries start 4 bytes in and are 284 bytes long; the value is 16 bytes into an entry.
+  same('only the two games\' values changed, and nothing else in the list', [listIs.length === listWas.length, changed], [true, [20, 21, 22, 23, 304, 305, 306, 307]])
+  same('to 0, as neither game asks for anything else', [listIs.readUInt32LE(20), listIs.readUInt32LE(304)], [0, 0])
+  check('the list as it was is kept beside it', readFileSync(on(`${LIST}.psp-manager-backup`)).equals(listWas))
+
+  console.log('\nChecking the memory stick')
+  const everything = () => Object.fromEntries(files(stick).map((file) => [file, readFileSync(on(file)).toString('base64')]))
+  const unchecked = everything()
+  const found = '[aria-labelledby=check-title]'
+  await page.run(`t.click('.health .btn', 'Quick check')`)
+  await page.until(`document.querySelector('${found}')`, 'what the check found', 60_000)
+  const report = await page.run(`t.texts('${found} h2, ${found} .kind, ${found} .body p, ${found} dd')`)
+  console.log(`         ${report.join(' | ')}`)
+  same('a stick that reads the same twice has no fault found', report.slice(0, 2), ['No fault found', 'Quick check of the memory stick'])
+  check('a quick check of a stick with this little on it reads all of it', /^All [\d.]+ [KM]B on it was read twice and came back the same both times\.$/.test(report[2]), report[2])
+  same('and nothing read differently', report.at(-1), 'Nothing')
+  same('no full check is offered after a check that read it all', await page.run(`t.texts('${found} footer .btn')`), ['Close'])
+  await page.shot('1b-check')
+  await page.run(`t.click('${found} .btn-primary', 'Close')`)
+  await page.until(`!document.querySelector('${found}')`, 'the dialog to close')
+  check('the Overview says what the last check found', (await page.run(`t.texts('.health .last')`))[0]?.startsWith('Last check: No fault found in '), JSON.stringify(await page.run(`t.texts('.health .last')`)))
+  check('the check wrote nothing to the stick', JSON.stringify(everything()) === JSON.stringify(unchecked))
+
+  console.log('\nWhat is on it')
   await page.go('Games')
   same('games are shown by the titles inside them', await page.run(`t.texts('.card h2')`), ['Amber Quest', 'Harbour Lights', 'Lumen Drift', 'Starfall Tactics', 'Tidal Echo'])
   same('with their IDs', await page.run(`t.texts('.card .detail')`), ['ULES01432', '', 'ULUS10041', 'SLUS00594', 'NPJH50465'])

@@ -2,13 +2,15 @@
 //! the user asks for. The window's commands (commands.rs) call into this.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
+use crate::check;
 use crate::cli::Args;
 use crate::disc;
+use crate::isocache;
 use crate::library::{self, Cache, Entry, Library};
 use crate::plugins::{self, Place, Style};
 use crate::settings::{self, Settings};
@@ -38,7 +40,8 @@ struct Inner {
     patch: Mutex<Option<StoredPatch>>,
     next_plan: AtomicU64,
     cancel: AtomicBool,
-    busy: AtomicBool,
+    /// What runs on a thread of its own: nothing (`IDLE`), a copy or a check of the stick.
+    busy: AtomicU8,
     /// The one folder to use as the stick (`--stick`); then no drive is looked for.
     fixed: Option<PathBuf>,
     /// Paths given with `--drop`, until the window takes them.
@@ -86,7 +89,15 @@ pub struct Core(Arc<Inner>);
 pub struct Scan {
     pub stick: Stick,
     pub library: Library,
+    /// ARK-4's list of games, if some of its entries are wrong (isocache.rs).
+    pub iso_cache: Option<isocache::View>,
 }
+
+const IDLE: u8 = 0;
+const COPYING: u8 = 1;
+const CHECKING: u8 = 2;
+
+const CHECK_RUNNING: &str = "The memory stick is being checked. Wait for the check to finish, or stop it.";
 
 /// The plan for a drop, as the window shows it.
 #[derive(Debug, Serialize)]
@@ -113,7 +124,7 @@ impl Core {
             patch: Mutex::new(None),
             next_plan: AtomicU64::new(1),
             cancel: AtomicBool::new(false),
-            busy: AtomicBool::new(false),
+            busy: AtomicU8::new(IDLE),
             fixed: args.stick,
             drops: Mutex::new(args.drops),
         }))
@@ -194,7 +205,10 @@ impl Core {
 
     pub fn scan(&self, named: &str) -> Result<Scan, String> {
         let root = self.root(named)?;
-        Ok(Scan { library: library::scan(&root, self.style(&root), &self.0.cache), stick: self.describe(&root) })
+        let library = library::scan(&root, self.style(&root), &self.0.cache);
+        // The games were read for the library just now: their images are not read again.
+        let iso_cache = isocache::view(&root, &|path: &Path| library::game(path, &self.0.cache));
+        Ok(Scan { library, iso_cache, stick: self.describe(&root) })
     }
 
     pub fn list(&self, named: &str, rel: &str) -> Result<Vec<Entry>, String> {
@@ -210,22 +224,49 @@ impl Core {
         stick::resolve(&self.root(named)?, rel)
     }
 
+    /// Refuses to change the stick while it is being checked: a file changed meanwhile reads
+    /// differently, which the check would have to leave out.
+    fn not_checking(&self) -> Result<(), String> {
+        if self.0.busy.load(Ordering::SeqCst) == CHECKING {
+            Err(CHECK_RUNNING.into())
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn delete(&self, named: &str, rels: &[String]) -> Result<(), String> {
         let root = self.root(named)?;
+        self.not_checking()?;
         rels.iter().try_for_each(|rel| library::delete(&root, rel))
     }
 
     pub fn set_plugin_enabled(&self, named: &str, list: &str, line: usize, enabled: bool) -> Result<(), String> {
-        plugins::set_enabled(&self.root(named)?, list, line, enabled).map_err(|e| format!("The plugin list could not be changed: {e}"))
+        let root = self.root(named)?;
+        self.not_checking()?;
+        plugins::set_enabled(&root, list, line, enabled).map_err(|e| format!("The plugin list could not be changed: {e}"))
     }
 
     pub fn remove_plugin_line(&self, named: &str, list: &str, line: usize) -> Result<(), String> {
-        plugins::remove_line(&self.root(named)?, list, line).map_err(|e| format!("The plugin list could not be changed: {e}"))
+        let root = self.root(named)?;
+        self.not_checking()?;
+        plugins::remove_line(&root, list, line).map_err(|e| format!("The plugin list could not be changed: {e}"))
+    }
+
+    /// Sets right the entries of ARK-4's list of games that are wrong (isocache.rs), and says how
+    /// many there were. The list as it was is kept beside it.
+    pub fn repair_iso_cache(&self, named: &str) -> Result<usize, String> {
+        let root = self.root(named)?;
+        self.not_checking()?;
+        isocache::repair(&root, &|path: &Path| library::game(path, &self.0.cache)).map_err(|e| {
+            let hint = if e.to_string().contains("did not read back") { " The memory stick may be failing: check it from the Overview." } else { "" };
+            format!("ARK-4's list of games could not be repaired: {e}.{hint}")
+        })
     }
 
     /// Puts a plugin file that is on the stick into the plugin list.
     pub fn add_plugin(&self, named: &str, rel: &str, place: Place) -> Result<(), String> {
         let root = self.root(named)?;
+        self.not_checking()?;
         if !stick::resolve(&root, rel)?.is_file() {
             return Err("That plugin is no longer on the PSP.".into());
         }
@@ -282,9 +323,7 @@ impl Core {
         if batches.is_empty() {
             return Err("There is nothing to copy.".into());
         }
-        if self.0.busy.swap(true, Ordering::SeqCst) {
-            return Err("A copy is already running.".into());
-        }
+        self.claim(COPYING)?;
         self.0.cancel.store(false, Ordering::SeqCst);
         let core = self.clone();
         std::thread::spawn(move || {
@@ -297,8 +336,44 @@ impl Core {
                     last = Some(progress);
                 }
             });
-            core.0.busy.store(false, Ordering::SeqCst);
+            core.0.busy.store(IDLE, Ordering::SeqCst);
             debug_assert!(state != State::Running);
+            if let Some(progress) = last {
+                report(progress);
+            }
+        });
+        Ok(())
+    }
+
+    /// Marks `work` (a copy or a check) as running, if nothing else is.
+    fn claim(&self, work: u8) -> Result<(), String> {
+        match self.0.busy.compare_exchange(IDLE, work, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => Ok(()),
+            Err(CHECKING) => Err(CHECK_RUNNING.into()),
+            Err(_) => Err("A copy is already running.".into()),
+        }
+    }
+
+    /// Checks the stick on a thread of its own (check.rs): what is on it is read twice and
+    /// compared, a quick check's sample or with `full` all of it. `report` hears how far it is
+    /// and, at the end, what was found. Nothing is written to the stick, and the app writes
+    /// nothing else to it until the check ends.
+    pub fn start_check(&self, named: &str, full: bool, mut report: impl FnMut(check::Progress) + Send + 'static) -> Result<(), String> {
+        let root = self.root(named)?;
+        self.claim(CHECKING)?;
+        self.0.cancel.store(false, Ordering::SeqCst);
+        let core = self.clone();
+        std::thread::spawn(move || {
+            // Not busy any more by the time the window hears the end.
+            let mut last = None;
+            check::run(&root, full, &core.0.cancel, &mut |progress| {
+                if progress.state == State::Running {
+                    report(progress);
+                } else {
+                    last = Some(progress);
+                }
+            });
+            core.0.busy.store(IDLE, Ordering::SeqCst);
             if let Some(progress) = last {
                 report(progress);
             }
@@ -392,7 +467,7 @@ impl Core {
     }
 
     pub fn busy(&self) -> bool {
-        self.0.busy.load(Ordering::SeqCst)
+        self.0.busy.load(Ordering::SeqCst) != IDLE
     }
 }
 
@@ -435,7 +510,7 @@ pub fn size_text(bytes: u64) -> String {
 mod tests {
     use super::*;
     use crate::fixtures::{self, fixture};
-    use crate::testkit::{cso, iso, put, scratch, sfo, stick as make_stick, zip};
+    use crate::testkit::{cso, iso, iso_cache, put, scratch, sfo, stick as make_stick, zip};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -601,6 +676,57 @@ mod tests {
         assert!(std::fs::read(root.join("ISO/Packed (2).iso")).unwrap() == fixtures::after());
         assert_eq!(std::fs::read(root.join("ISO/Packed.iso")).unwrap(), b"another game that has this name");
         std::fs::remove_dir_all(from).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn arks_list_of_games_is_shown_when_it_is_wrong_and_repaired_when_asked() {
+        let root = make_stick("core-isocache");
+        let game = iso(Some((&sfo(&[("TITLE", "Dissidia")], &[("HRKGMP_VER", 1)]), None)), false);
+        put(&root, "ISO/Dissidia.iso", &game);
+        put(&root, "SEPLUGINS/PLUGINS.TXT", b"game, ms0:/SEPLUGINS/a.prx, on\r\n");
+        let list = put(&root, isocache::REL, &iso_cache(&[("ms0:/ISO/Dissidia.iso", game.len() as u64, 0xdead_beef, true)]));
+        let core = core_for(&root);
+        let named = root.to_string_lossy().into_owned();
+        let wrong = Some(isocache::View { entries: 1, games: vec!["Dissidia".into()] });
+        assert_eq!(core.scan(&named).unwrap().iso_cache, wrong);
+
+        // Nothing is written to the stick while it is checked.
+        let before = std::fs::read(&list).unwrap();
+        core.0.busy.store(CHECKING, Ordering::SeqCst);
+        assert_eq!(core.repair_iso_cache(&named).unwrap_err(), CHECK_RUNNING);
+        assert_eq!(core.delete(&named, &["ISO/Dissidia.iso".into()]).unwrap_err(), CHECK_RUNNING);
+        assert_eq!(core.set_plugin_enabled(&named, "SEPLUGINS/PLUGINS.TXT", 0, false).unwrap_err(), CHECK_RUNNING);
+        assert_eq!(core.start_check(&named, false, |_| {}).unwrap_err(), CHECK_RUNNING);
+        assert!(core.busy());
+        core.0.busy.store(IDLE, Ordering::SeqCst);
+        assert!(std::fs::read(&list).unwrap() == before && root.join("ISO/Dissidia.iso").is_file());
+
+        assert_eq!(core.repair_iso_cache(&named), Ok(1));
+        assert_eq!(core.scan(&named).unwrap().iso_cache, None);
+        assert_eq!(core.repair_iso_cache(&named), Ok(0));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_stick_is_checked_on_a_thread_of_its_own() {
+        let root = make_stick("core-check");
+        let size = 3 * check::PIECE + 5;
+        put(&root, "ISO/Lumen Drift.iso", &vec![7u8; size as usize]);
+        let core = core_for(&root);
+        let named = root.to_string_lossy().into_owned();
+        let (send, events) = mpsc::channel();
+        core.start_check(&named, false, move |p| drop(send.send(p))).unwrap();
+        let end = loop {
+            let progress: check::Progress = events.recv_timeout(Duration::from_secs(20)).expect("the check ends");
+            if progress.state != State::Running {
+                break progress;
+            }
+        };
+        assert_eq!((end.state, end.error), (State::Done, None));
+        let report = end.report.unwrap();
+        assert_eq!((report.compared, report.pieces, report.different, report.whole), (size, 4, 0, true));
+        assert!(!core.busy());
         std::fs::remove_dir_all(root).unwrap();
     }
 

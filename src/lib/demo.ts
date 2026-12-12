@@ -5,12 +5,30 @@
 //
 // ?scene= picks the starting state: full (the default: a PSP with things on it), none (no PSP),
 // plan (the plan for a drop), copy (a copy running), drop (files held over the window),
-// patch (a patch chosen for a game), unsure (a stick that does not show its custom firmware).
+// patch (a patch chosen for a game), unsure (a stick that does not show its custom firmware),
+// isocache (ARK-4's list of games needs a repair), check (a check of the stick running),
+// failing (a check that found the stick failing), checked (a check that found no fault).
 // ?open= picks the page: overview, games, homebrew, saves, plugins, music, pictures, videos,
 // themes, files, settings.
 // tools/shots.mjs makes the README's pictures from these.
 
-import type { AppState, Decision, Entry, Item, Library, PatchPlan, Place, Plan, PlanItem, PluginEntry, Progress, Scan, Stick } from './types.ts'
+import type {
+  AppState,
+  CheckProgress,
+  CheckReport,
+  Decision,
+  Entry,
+  Item,
+  Library,
+  PatchPlan,
+  Place,
+  Plan,
+  PlanItem,
+  PluginEntry,
+  Progress,
+  Scan,
+  Stick,
+} from './types.ts'
 
 const params = new URLSearchParams(location.search)
 const scene = params.get('scene') ?? 'full'
@@ -115,8 +133,12 @@ function used(): number {
   return everything().reduce((sum, e) => sum + e.size, 0) + 0.42 * GB
 }
 
+/** ARK-4's list of games has wrong values for two of them, until it is repaired. */
+let isoCacheWrong = scene === 'isocache'
+
 function scanNow(): Scan {
-  return { stick: { ...stick, free: Math.max(0, stick.total - used()) }, library }
+  const isoCache = isoCacheWrong ? { entries: 2, games: ['Amber Quest', 'Skyline Rally 2'] } : null
+  return { stick: { ...stick, free: Math.max(0, stick.total - used()) }, library, isoCache }
 }
 
 const KEPT = ['PSP', 'PSP/GAME', 'PSP/SAVEDATA', 'PSP/COMMON', 'PSP/SYSTEM', 'PSP/THEME', 'PSP/SAVEDATA/ARK_01234', 'ISO', 'SEPLUGINS', 'MUSIC', 'PICTURE', 'VIDEO']
@@ -366,6 +388,77 @@ function startPatch(patch: number, replace: boolean) {
   )
 }
 
+// ---- checking the stick -----------------------------------------------------------------------
+
+/** Where a failing stick's faults are, in the failing scene: most in the large games. */
+const FAULTS: [string, number][] = [
+  ['ISO/Paper Kingdoms.iso', 14],
+  ['ISO/Lumen Drift (USA).iso', 9],
+  ['ISO/Tidal Echo.iso', 6],
+  ['ISO/Amber Quest.cso', 3],
+  ['ISO/Skyline Rally 2.cso', 1],
+  ['PSP/SAVEDATA/ULUS10336GAME/DATA.BIN', 1],
+]
+
+/** What a check of the made-up stick finds, after reading `done` bytes of it. */
+function checkReport(full: boolean, done: number | null): CheckReport {
+  const files = everything().filter((e) => !e.folder && e.size > 0)
+  const bytes = files.reduce((sum, e) => sum + e.size, 0)
+  const all = full ? bytes : Math.min(bytes, 512 * MB)
+  const compared = Math.round(done ?? all)
+  const faulty =
+    scene === 'failing' ? FAULTS.map(([rel, n]) => ({ rel, different: n, differentBytes: rel.endsWith('.BIN') ? 0.6 * MB : n * MB, unreadable: 0 })) : []
+  const different = faulty.reduce((sum, f) => sum + f.different, 0)
+  return {
+    full,
+    whole: all === bytes,
+    stopped: done !== null,
+    files: files.length,
+    bytes,
+    compared,
+    pieces: Math.ceil(compared / MB),
+    different,
+    differentBytes: faulty.reduce((sum, f) => sum + f.differentBytes, 0),
+    unreadable: 0,
+    skipped: 0,
+    faulty,
+    more: 0,
+  }
+}
+
+let checkRun: { full: boolean; done: number; total: number } | null = null
+
+/** Acts out a check: progress for a few seconds, then what it found. The failing and checked
+ *  scenes end at once; the check scene stays part way. */
+function check(full: boolean) {
+  const total = checkReport(full, null).compared
+  const NAMES = ['ISO/Amber Quest.cso', 'ISO/Lumen Drift (USA).iso', 'ISO/Paper Kingdoms.iso', 'ISO/Skyline Rally 2.cso', 'ISO/Tidal Echo.iso', 'PSP/SAVEDATA/ULUS10336GAME/DATA.BIN']
+  const run = (checkRun = { full, done: scene === 'check' ? total * 0.38 : 0, total })
+  const progress = (): CheckProgress => ({
+    state: 'running',
+    done: run.done,
+    total,
+    file: NAMES[Math.min(NAMES.length - 1, Math.floor((run.done / Math.max(1, total)) * NAMES.length))],
+    full,
+    report: null,
+    error: null,
+  })
+  const end = () => {
+    checkRun = null
+    emit('check', { ...progress(), state: 'done', done: total, report: checkReport(full, null) } satisfies CheckProgress)
+  }
+  if (scene === 'failing' || scene === 'checked') return void setTimeout(end, 60)
+  setTimeout(() => emit('check', progress()), 0)
+  if (scene === 'check') return
+  clearInterval(timer)
+  timer = setInterval(() => {
+    run.done = Math.min(total, run.done + total / 45)
+    if (run.done < total) return emit('check', progress())
+    clearInterval(timer)
+    end()
+  }, 90)
+}
+
 function removeRel(rel: string) {
   for (const items of sections()) {
     for (let i = items.length - 1; i >= 0; i--) if (items[i].rel === rel || items[i].rel.startsWith(`${rel}/`)) items.splice(i, 1)
@@ -382,7 +475,7 @@ function answer(command: string, args: Args): unknown {
   switch (command) {
     case 'get_state':
       return {
-        version: '0.3.0',
+        version: '0.4.0',
         system: 'windows',
         fileManager: 'File Explorer',
         sticks: scene === 'none' ? [] : [scanNow().stick],
@@ -423,7 +516,21 @@ function answer(command: string, args: Args): unknown {
     }
     case 'cancel_transfer':
       clearInterval(timer)
+      if (checkRun) {
+        const { full, done, total } = checkRun
+        checkRun = null
+        const report = checkReport(full, done)
+        return emit('check', { state: 'cancelled', done, total, file: '', full, report, error: null } satisfies CheckProgress)
+      }
       return emit('transfer', { state: 'cancelled', done: 0, total: 1, item: '', index: 1, count: 1, error: null, out: false, patch: false } satisfies Progress)
+    case 'start_check':
+      if (checkRun) throw 'The memory stick is being checked. Wait for the check to finish, or stop it.'
+      return check(args.full as boolean)
+    case 'repair_iso_cache': {
+      const n = isoCacheWrong ? 2 : 0
+      isoCacheWrong = false
+      return n
+    }
     case 'delete_items':
       return (args.rels as string[]).forEach(removeRel)
     case 'set_plugin_enabled': {
@@ -481,4 +588,7 @@ if (scene === 'copy') {
   // The store's own way in for tests (store.svelte.ts), once the stick has been read.
   const choose = () => (window as unknown as { pspManagerPatch: (rel: string, path: string) => void }).pspManagerPatch('ISO/Paper Kingdoms.iso', 'C:\\Users\\you\\Downloads\\Paper Kingdoms Restored v1.2.xdelta')
   setTimeout(choose, 400)
+} else if (scene === 'check' || scene === 'failing' || scene === 'checked') {
+  // A check started as the Overview's button starts it, once the stick has been read.
+  setTimeout(() => (window as unknown as { pspManagerCheck: (full: boolean) => void }).pspManagerCheck(false), 400)
 }

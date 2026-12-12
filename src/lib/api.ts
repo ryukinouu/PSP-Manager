@@ -7,7 +7,7 @@
 import { convertFileSrc, invoke as coreInvoke } from '@tauri-apps/api/core'
 import { listen as coreListen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
-import type { AppState, Decision, Entry, PatchPlan, Place, Plan, Progress, Scan, Stick, Style } from './types.ts'
+import type { AppState, CheckProgress, Decision, Entry, PatchPlan, Place, Plan, Progress, Scan, Stick, Style } from './types.ts'
 
 const demo = import.meta.env.DEV && !('__TAURI_INTERNALS__' in window) ? await import('./demo.ts') : null
 
@@ -41,7 +41,13 @@ export const planPatch = (root: string, rel: string, path: string) => invoke<Pat
 export const startPatch = (root: string, plan: number, patch: number, replace: boolean) => invoke<void>('start_patch', { root, plan, patch, replace })
 /** Asks where to, then copies from the PSP to the computer. False if the user closed the dialog. */
 export const copyOut = (root: string, rels: string[]) => invoke<boolean>('copy_out', { root, rels })
+/** Stops the copy, or the check of the stick, that is running. */
 export const cancelTransfer = () => invoke<void>('cancel_transfer')
+/** Reads what is on the stick twice and compares; `full`: all of it, not a quick check's sample.
+ *  How far it is comes from `onCheck`. Nothing is written to the stick. */
+export const startCheck = (root: string, full: boolean) => invoke<void>('start_check', { root, full })
+/** Sets right the wrong entries of ARK-4's list of games; how many there were. */
+export const repairIsoCache = (root: string) => invoke<number>('repair_iso_cache', { root })
 
 export const deleteItems = (root: string, rels: string[]) => invoke<void>('delete_items', { root, rels })
 export const setPluginEnabled = (root: string, list: string, line: number, enabled: boolean) =>
@@ -54,6 +60,7 @@ export const reveal = (root: string, rel: string) => invoke<void>('reveal', { ro
 
 export const onSticks = (fn: (sticks: Stick[]) => void) => listen<Stick[]>('sticks', fn)
 export const onTransfer = (fn: (progress: Progress) => void) => listen<Progress>('transfer', fn)
+export const onCheck = (fn: (progress: CheckProgress) => void) => listen<CheckProgress>('check', fn)
 
 export type DropEvent = { type: 'over' | 'leave' } | { type: 'drop'; paths: string[] }
 

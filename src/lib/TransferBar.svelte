@@ -1,12 +1,13 @@
 <script lang="ts">
   // The copy that is running: what is being copied (or patched), how far it is, and a way to
-  // stop it.
+  // stop it. The same for a check of the memory stick.
   import { formatSize, percent } from './format.ts'
   import { app, cancelTransfer } from './store.svelte.ts'
   import Icon from './Icon.svelte'
 
   const t = $derived(app.transfer?.state === 'running' ? app.transfer : null)
-  const part = $derived(t ? percent(t.done, t.total) : 0)
+  const c = $derived(t ? null : app.checking)
+  const part = $derived(t ? percent(t.done, t.total) : c ? percent(c.done, c.total) : 0)
 </script>
 
 {#if t}
@@ -19,6 +20,23 @@
       </div>
       <p class="numbers">
         <span>{t.count > 1 ? `${Math.min(t.index, t.count)} of ${t.count} · ` : ''}{formatSize(t.done)} of {formatSize(t.total)}</span>
+        <span>{Math.round(part)}%</span>
+      </p>
+    </div>
+    <button class="btn btn-ghost btn-s" onclick={cancelTransfer}>Stop</button>
+  </div>
+{:else if c}
+  <div class="bar check" role="status" aria-live="off">
+    <span class="mark"><Icon name="card" size={16} /></span>
+    <div class="about">
+      <p class="what clip">
+        {c.full ? 'Full check' : 'Quick check'} of the memory stick{#if c.file}: <strong>{c.file}</strong>{/if}
+      </p>
+      <div class="track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(part)}>
+        <span style:width="{part}%"></span>
+      </div>
+      <p class="numbers">
+        <span>{formatSize(c.done)} of {formatSize(c.total)} read twice</span>
         <span>{Math.round(part)}%</span>
       </p>
     </div>

@@ -146,9 +146,26 @@ pub async fn copy_out(app: AppHandle, core: State<'_, Core>, root: String, rels:
     .await
 }
 
+/// Stops the copy or the check of the stick that is running.
 #[tauri::command]
 pub fn cancel_transfer(core: State<'_, Core>) {
     core.cancel();
+}
+
+/// Checks the memory stick: what is on it is read twice and compared (check.rs), a quick
+/// check's sample or with `full` all of it. How far it is, and at the end what was found, come
+/// as `check` events.
+#[tauri::command]
+pub async fn start_check(app: AppHandle, core: State<'_, Core>, root: String, full: bool) -> Result<(), String> {
+    let core = core.inner().clone();
+    off_thread(move || core.start_check(&root, full, move |progress| drop(app.emit("check", progress)))).await
+}
+
+/// Sets right the wrong entries of ARK-4's list of games (isocache.rs); how many there were.
+#[tauri::command]
+pub async fn repair_iso_cache(core: State<'_, Core>, root: String) -> Result<usize, String> {
+    let core = core.inner().clone();
+    off_thread(move || core.repair_iso_cache(&root)).await
 }
 
 #[tauri::command]

@@ -6,7 +6,8 @@ in place of the folders a file manager shows. Drop files on its window and each 
 looks for it:
 an ISO to `ISO`, a save to `PSP/SAVEDATA`, a plugin to `SEPLUGINS` and into the plugin list. A
 zip or 7z is opened for you, and a game can be patched (with a fan translation, for example) on
-its way to the PSP or where it is on the PSP.
+its way to the PSP or where it is on the PSP. It also checks whether the memory stick is failing,
+and repairs ARK-4's list of games when values in it can stop games from starting.
 
 Part of Raven Suite (the app called **Manage** in the hub).
 
@@ -122,6 +123,44 @@ are left exactly as they are. The first time it changes a list, it keeps the lis
 it, with `.psp-manager-backup` at the end of the name. A plugin list that comes inside a download
 is never copied over the PSP's own.
 
+### Checking the memory stick
+
+![What a check found on a failing memory stick](docs/screenshots/check.png)
+
+A failing memory stick gives back different data when the same file is read twice, and games on
+it crash or refuse to start, whatever else is on the PSP. **Check the memory stick**, at the bottom
+of the Overview, finds that out: it reads what is on the stick twice and compares. It writes
+nothing, and nothing else is written to the stick until it ends.
+
+- **Quick check** reads 512 MB in pieces of 1 MB, spread over the files: three quarters from the
+  games (`ISO`, `PSP/GAME`), an eighth from the saves (the largest first) and an eighth from the
+  rest, at least one piece from each file where there is room. About two minutes through the PSP's
+  cable. A stick with less than that on it is read whole.
+- **Full check** reads every file whole: about an hour for every 15 GB.
+
+Each piece is read past the computer's cache (`FILE_FLAG_NO_BUFFERING` on Windows, `O_DIRECT` on
+Linux, `F_NOCACHE` on macOS), so the second read comes from the stick again and not from memory.
+The result says how much was compared, how much read differently and in which files. If anything
+did, the stick is failing: copy the saves to the computer (the button is in the result) and
+replace the stick; a brand-name microSD card in a single-slot adapter is a safe choice. If nothing
+did, no fault was found in what was read, which for a quick check is not all of the stick. A file
+that changes while it is read is not counted against the stick, and a stick that goes away during
+the check stops it.
+
+### ARK-4's list of games
+
+ARK-4 keeps a list of the games in `ISO`, with what it read from each, in
+`PSP/SYSTEM/ISOCACHE.BIN`, so that its home screen does not open every game each time. One value
+in an entry is the version of the game's `OPNSSMP.BIN` (a module some games load as they start),
+from `HRKGMP_VER` in the game's `PARAM.SFO`. Most games have none, and for those ARK-4 leaves
+whatever was in its memory in that place, saves it so, and hands it to the system when the game
+starts. That can stop the game from starting. When the Overview finds such entries, it names
+their games and offers **Repair**. That sets the value of each to the game's own (0 for most),
+and changes no other byte. An entry is repaired only when its game is on
+the stick at the same size; the others are left as they are. The list as it was is kept beside it
+(`ISOCACHE.BIN.psp-manager-backup`), the new list is read back from the stick once it is written,
+and nothing is written until **Repair** is pressed.
+
 ## What it does to the PSP
 
 - It only reads and writes the memory stick, like a file manager does. It cannot reach the PSP's
@@ -132,6 +171,8 @@ is never copied over the PSP's own.
 - The folders the PSP is built around (`PSP`, `PSP/GAME`, `PSP/SAVEDATA`, `ISO`, `SEPLUGINS` and
   the like) and ARK-4's own folder in `SAVEDATA` cannot be deleted from the app.
 - A file of 4 GB or more is refused on a FAT32 stick, which cannot hold one.
+- The check of the memory stick only reads. Repairing ARK-4's list of games writes that one
+  file, only when asked, and keeps the list as it was.
 
 ## Limits
 
@@ -145,6 +186,7 @@ is never copied over the PSP's own.
   manager) for that.
 - A memory stick has to have a `PSP` folder to be found (the PSP makes one when it formats a
   stick).
+- The check of the memory stick reads its files, not its free space.
 - Settings are kept in `%APPDATA%\PSP-Manager\settings.json` on Windows,
   `~/.config/PSP-Manager/settings.json` on Linux (or under `$XDG_CONFIG_HOME`) and
   `~/Library/Application Support/PSP-Manager/settings.json` on macOS.
@@ -206,7 +248,7 @@ Git Bash; Node, and Rust with cargo in `~/.cargo/bin`.
 ```sh
 npm install
 npm run check && npm test                 # types, interface tests
-(cd src-tauri && cargo test)              # the core: formats, recognising, archives, patches, plugin lists, copying
+(cd src-tauri && cargo test)              # the core: formats, recognising, archives, patches, plugin lists, copying, checking
 npm run tauri dev                         # the app with live reload
 npm run dev                               # the interface alone in a browser, with sample data
 npm run exe                               # out/PSP-Manager.exe (on Windows)
@@ -231,8 +273,8 @@ out/PSP-Manager.exe --stick C:/somewhere/stick      # then drop things from C:/s
 ```
 
 `npm run e2e` does the same by itself and then works the real window through WebView2's debugging
-port: it reads each page, drops files, copies, switches plugins and deletes, and checks the stick
-after each step. Two things it cannot do, which are for a person to try: dragging from File
+port: it reads each page, repairs ARK-4's list of games, checks the stick, drops files, copies,
+switches plugins and deletes, and looks at the files on the stick after each step. Two things it cannot do, which are for a person to try: dragging from File
 Explorer (the drop is handed to the window directly) and the folder dialogs.
 
 `--stick FOLDER` uses a folder as the memory stick and looks for no other; `--drop PATH` plans a
@@ -251,10 +293,12 @@ Tauri 2 (Rust) with a Svelte 5 interface, in Raven Suite's look (`src/theme.css`
 | `patch.rs`, `patch/` | Patches: xdelta (`vcdiff.rs`, with xdelta3's ways of packing in `xz.rs`, `djw.rs`, `fgk.rs`), BPS (`bps.rs`) and PPF (`ppf.rs`) |
 | `transfer.rs` | The plan, and the copy with its progress, patching on the way |
 | `plugins.rs` | The plugin lists |
+| `check.rs` | The check of the memory stick: which pieces to read, each read twice and compared |
+| `isocache.rs` | ARK-4's list of games, and its repair |
 | `library.rs`, `stick.rs` | What is on a stick; finding sticks; paths that cannot leave the stick, and names found in any capitals |
-| `win.rs`, `unix.rs`, `mounts.rs` | What differs by system: drives and volumes, the room on them, showing a file in File Explorer, Finder or the Linux file manager; where Linux and macOS mount volumes |
+| `win.rs`, `unix.rs`, `mounts.rs` | What differs by system: drives and volumes, the room on them, reading past the system's cache, showing a file in File Explorer, Finder or the Linux file manager; where Linux and macOS mount volumes |
 | `core.rs`, `commands.rs`, `lib.rs` | The app's state, what the window can ask of it, and startup |
-| `src/lib/*.svelte`, `store.svelte.ts` | The window: pages, the plan, the progress bar |
+| `src/lib/*.svelte`, `store.svelte.ts` | The window: pages, the plan, the progress bar, what a check found |
 | `src/lib/demo.ts` | A stand-in for the core with sample data, for the browser preview and the pictures |
 | `tools/make_icon.py` | The app's icon: its tile in the hub |
 

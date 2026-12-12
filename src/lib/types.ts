@@ -1,5 +1,5 @@
 // What the Rust core sends and takes (src-tauri/src: stick.rs, library.rs, plugins.rs,
-// transfer.rs, core.rs, commands.rs). Keep the two in step.
+// transfer.rs, check.rs, isocache.rs, core.rs, commands.rs). Keep the two in step.
 
 /** A memory stick, or a folder used as one. `root` is also its name in every command. */
 export interface Stick {
@@ -74,9 +74,17 @@ export interface Library {
   themes: Item[]
 }
 
+/** ARK-4's list of games (PSP/SYSTEM/ISOCACHE.BIN), when some of its entries are wrong. */
+export interface IsoCache {
+  /** How many entries are wrong, and the games they are for, by title. */
+  entries: number
+  games: string[]
+}
+
 export interface Scan {
   stick: Stick
   library: Library
+  isoCache: IsoCache | null
 }
 
 /** One entry of a folder, in the plain view of the stick. */
@@ -199,6 +207,55 @@ export interface Progress {
   out: boolean
   /** The row is a game that is being patched. */
   patch: boolean
+}
+
+/** A file with pieces that read differently, or could not be read, in a check of the stick. */
+export interface Faulty {
+  rel: string
+  /** Pieces that read differently, and the bytes in them; pieces that could not be read. */
+  different: number
+  differentBytes: number
+  unreadable: number
+}
+
+/** What a check of the memory stick found: its files read twice, in pieces of 1 MiB, and
+ *  compared. */
+export interface CheckReport {
+  /** Every piece of every file was to be read, not a quick check's sample. */
+  full: boolean
+  /** What was read is all there is on the stick. */
+  whole: boolean
+  /** Stopped before the end: the numbers are for what was read until then. */
+  stopped: boolean
+  /** What is on the stick: its files and their bytes. */
+  files: number
+  bytes: number
+  /** Bytes read twice and compared, and in how many pieces. */
+  compared: number
+  pieces: number
+  /** Pieces that read differently the second time, and the bytes in them. */
+  different: number
+  differentBytes: number
+  /** Pieces that could not be read: the stick answered with an error. */
+  unreadable: number
+  /** Files that could not be opened, and so were not read. */
+  skipped: number
+  /** The files the faults are in, those with the most first, and how many more there were. */
+  faulty: Faulty[]
+  more: number
+}
+
+/** How far a check of the memory stick is. */
+export interface CheckProgress {
+  state: Progress['state']
+  done: number
+  total: number
+  /** The file being read. */
+  file: string
+  full: boolean
+  /** What was found, once the check has ended. */
+  report: CheckReport | null
+  error: string | null
 }
 
 export interface AppState {

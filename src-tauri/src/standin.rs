@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use crate::patch::ppf::make::ppf3;
 use crate::patch::vcdiff::simple;
-use crate::testkit::{cso, iso, pbp, picture, put, sevenz, sfo, zip, zso};
+use crate::testkit::{cso, iso, iso_cache, pbp, picture, put, sevenz, sfo, zip, zso};
 
 /// Where a game's title is written in its image.
 fn title_at(image: &[u8], title: &str) -> usize {
@@ -36,9 +36,19 @@ fn stand_in() {
     assert!(!stick.exists() && !downloads.exists(), "{} already has a stand-in; choose an empty folder", base.display());
 
     // The memory stick.
-    put(&stick, "ISO/Lumen Drift (USA).iso", &game("Lumen Drift", "ULUS10041", 40));
-    put(&stick, "ISO/Amber Quest.cso", &cso(&game("Amber Quest", "ULES01432", 120)));
-    put(&stick, "ISO/Tidal Echo.zso", &zso(&game("Tidal Echo", "NPJH50465", 200)));
+    let lumen = put(&stick, "ISO/Lumen Drift (USA).iso", &game("Lumen Drift", "ULUS10041", 40));
+    let amber = put(&stick, "ISO/Amber Quest.cso", &cso(&game("Amber Quest", "ULES01432", 120)));
+    let tidal = put(&stick, "ISO/Tidal Echo.zso", &zso(&game("Tidal Echo", "NPJH50465", 200)));
+    // ARK-4's list of them, with what ARK-4 leaves in it: leftover memory where 0 belongs for
+    // the first two (none of these games has HRKGMP_VER), right for the third.
+    let size = |path: &std::path::Path| std::fs::metadata(path).unwrap().len();
+    let list = iso_cache(&[
+        ("ms0:/ISO/Lumen Drift (USA).iso", size(&lumen), 0xdead_beef, true),
+        ("ms0:/ISO/Amber Quest.cso", size(&amber), u32::from_le_bytes(*b"ms0:"), true),
+        ("ms0:/ISO/Tidal Echo.zso", size(&tidal), 0, true),
+        ("ms0:/ISO/Old Game.iso", 1_234_567, 0xdead_beef, true),
+    ]);
+    put(&stick, "PSP/SYSTEM/ISOCACHE.BIN", &list);
     put(&stick, "ISO/VIDEO/Harbour Lights.iso", &iso(None, true));
     put(&stick, "PSP/GAME/SLUS00594/EBOOT.PBP", &pbp(&sfo(&[("TITLE", "Starfall Tactics"), ("CATEGORY", "ME"), ("DISC_ID", "SLUS00594")], &[]), Some(&icon(80))));
     put(&stick, "PSP/GAME/PocketPaint/EBOOT.PBP", &pbp(&sfo(&[("TITLE", "Pocket Paint"), ("CATEGORY", "MG")], &[]), Some(&icon(160))));

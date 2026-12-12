@@ -219,6 +219,26 @@ pub fn zso(iso: &[u8]) -> Vec<u8> {
     })
 }
 
+/// ARK-4's list of ISO games, PSP/SYSTEM/ISOCACHE.BIN (see isocache.rs): these entries first,
+/// each `(path, image size, opnssmp_type, in use)`, and the rest of its 32 not in use. Every
+/// other byte is made up and not zero, as what ARK-4 leaves in an entry is.
+pub fn iso_cache(entries: &[(&str, u64, u32, bool)]) -> Vec<u8> {
+    let mut out = 0xc01d_b15d_u32.wrapping_add(0x4_0011).to_le_bytes().to_vec();
+    for slot in 0..32 {
+        let mut entry: Vec<u8> = (0..284).map(|i| (i * 7 + slot * 13) as u8 | 1).collect();
+        let (name, size, opnssmp, used) = entries.get(slot).copied().unwrap_or(("", 0, 0xdead_beef, false));
+        entry[0..4].copy_from_slice(&u32::from(used).to_le_bytes());
+        entry[8..12].copy_from_slice(&(size as u32).to_le_bytes());
+        entry[16..20].copy_from_slice(&opnssmp.to_le_bytes());
+        if !name.is_empty() {
+            entry[20..148].fill(0);
+            entry[20..20 + name.len()].copy_from_slice(name.as_bytes());
+        }
+        out.extend(entry);
+    }
+    out
+}
+
 /// A zip archive with these files (a name ending in `/` is a folder).
 pub fn zip(path: &Path, files: &[(&str, &[u8])]) {
     let mut writer = ::zip::ZipWriter::new(std::fs::File::create(path).unwrap());

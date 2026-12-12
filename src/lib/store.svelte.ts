@@ -1,10 +1,26 @@
 // What the window knows and what it can do: the memory sticks, the one being shown and what is
-// on it, the plan for a drop, the patch chosen for a game, and the copy in progress. The pages
-// read `app` and call these.
+// on it, the plan for a drop, the patch chosen for a game, the copy in progress, and the check
+// of the stick. The pages read `app` and call these.
 
 import * as api from './api.ts'
 import { count } from './format.ts'
-import type { Decision, Entry, Item, Library, Page, PatchPlan, Place, Plan, Progress, Section, Stick, Style } from './types.ts'
+import type {
+  CheckProgress,
+  CheckReport,
+  Decision,
+  Entry,
+  IsoCache,
+  Item,
+  Library,
+  Page,
+  PatchPlan,
+  Place,
+  Plan,
+  Progress,
+  Section,
+  Stick,
+  Style,
+} from './types.ts'
 import { confirm, errorText, toast } from './ui.svelte.ts'
 
 export const app = $state({
@@ -17,6 +33,9 @@ export const app = $state({
   /** The stick being shown, and what is on it (null while it is read for the first time). */
   stick: null as Stick | null,
   library: null as Library | null,
+  /** ARK-4's list of games on the stick, when some of its entries are wrong. */
+  isoCache: null as IsoCache | null,
+  repairing: false,
   loading: false,
   page: 'overview' as Page,
   /** The folder open in the Files page, as a path inside the stick, and what is in it. */
@@ -33,6 +52,11 @@ export const app = $state({
   patching: null as PatchPlan | null,
   patchPlanning: false,
   transfer: null as Progress | null,
+  /** The check of the stick that is running, and what the last one found: shown until it is
+   *  closed, and its stick, for the Overview. */
+  checking: null as CheckProgress | null,
+  checkReport: null as CheckReport | null,
+  lastCheck: null as { root: string; report: CheckReport } | null,
   /** Files are being dragged over the window. */
   dragging: false,
 })
@@ -60,6 +84,7 @@ function setSticks(sticks: Stick[]) {
   app.patching = null
   app.stick = null
   app.library = null
+  app.isoCache = null
   app.entries = null
   app.folder = ''
   if (sticks.length > 0) void select(sticks[0].root)
@@ -70,6 +95,7 @@ export async function select(root: string) {
   if (!stick) return
   app.stick = stick
   app.library = null
+  app.isoCache = null
   app.entries = null
   app.folder = ''
   if (app.page === 'settings') app.page = 'overview'
@@ -86,6 +112,7 @@ export async function refresh() {
     if (app.stick?.root !== root) return
     app.stick = scan.stick
     app.library = scan.library
+    app.isoCache = scan.isoCache
     if (app.page === 'files') await openFolder(app.folder)
   } catch (e) {
     failed(e)
@@ -132,12 +159,20 @@ export async function forgetFolder(root: string) {
 
 // ---- adding -----------------------------------------------------------------------------------
 
+/** Why nothing else can be done with the stick now: a copy or a check of it is running. */
+function busyText(): string | null {
+  if (app.transfer?.state === 'running') return 'Wait for the copy that is running to finish.'
+  if (app.checking) return 'The memory stick is being checked. Wait for the check to finish, or stop it.'
+  return null
+}
+
 /** Plans a drop and shows the plan. Nothing is copied until the user agrees to it. */
 export async function add(paths: string[]) {
   const root = app.stick?.root
   if (paths.length === 0) return
   if (!root) return toast('Connect your PSP first, then drop the files again.', 'error')
-  if (app.transfer?.state === 'running') return toast('Wait for the copy that is running to finish.', 'error')
+  const busy = busyText()
+  if (busy) return toast(busy, 'error')
   app.planning = true
   try {
     app.plan = await api.planAdd(root, paths, app.page === 'files' ? app.folder : null)
@@ -199,7 +234,8 @@ let patchRun: { title: string; beside: string | null } | null = null
 export async function patchGame(rel: string, path?: string) {
   const root = app.stick?.root
   if (!root) return
-  if (app.transfer?.state === 'running') return toast('Wait for the copy that is running to finish.', 'error')
+  const busy = busyText()
+  if (busy) return toast(busy, 'error')
   try {
     const picked = path ?? (await api.pickPatch())
     if (picked === null) return
@@ -245,6 +281,63 @@ function onTransfer(progress: Progress) {
   }
   app.transfer = null
   if (!progress.out) void refresh()
+}
+
+// ---- the memory stick itself ------------------------------------------------------------------
+
+/** The stick being checked. */
+let checkRoot = ''
+
+/** Checks the stick: what is on it is read twice and compared, a quick check's sample or with
+ *  `full` all of it. What it found is shown when it ends. */
+export async function checkStick(full: boolean) {
+  const root = app.stick?.root
+  if (!root) return
+  const busy = busyText()
+  if (busy) return toast(busy, 'error')
+  checkRoot = root
+  // Shown at once; the check's own news follows (and may already be the end, on a small stick).
+  app.checking = { state: 'running', done: 0, total: 0, file: '', full, report: null, error: null }
+  try {
+    await api.startCheck(root, full)
+  } catch (e) {
+    app.checking = null
+    failed(e)
+  }
+}
+
+function onCheck(progress: CheckProgress) {
+  if (progress.state === 'running') {
+    app.checking = progress
+    return
+  }
+  app.checking = null
+  if (progress.error) toast(progress.error, 'error')
+  const report = progress.report
+  // A check that failed part way says what it found only if that was a fault.
+  if (report && (progress.state !== 'failed' || report.different + report.unreadable > 0)) {
+    app.checkReport = report
+    app.lastCheck = { root: checkRoot, report }
+  }
+}
+
+/** Sets right the wrong entries of ARK-4's list of games, when Repair is pressed. */
+export async function repairIsoCache() {
+  const root = app.stick?.root
+  if (!root) return
+  app.repairing = true
+  try {
+    const n = await api.repairIsoCache(root)
+    toast(
+      n > 0
+        ? `Repaired ARK-4's list of games: ${count(n, 'game')} set right. The list as it was is kept beside it.`
+        : "ARK-4's list of games has nothing wrong in it any more.",
+    )
+  } catch (e) {
+    failed(e)
+  }
+  app.repairing = false
+  await refresh()
 }
 
 // ---- changing what is on the stick ------------------------------------------------------------
@@ -310,6 +403,7 @@ export function start(): () => void {
   const unlisten = [
     api.onSticks(setSticks),
     api.onTransfer(onTransfer),
+    api.onCheck(onCheck),
     api.onFileDrop((event) => {
       app.dragging = event.type === 'over'
       if (event.type === 'drop') void add(event.paths)
@@ -335,5 +429,6 @@ export function start(): () => void {
 }
 
 /** For automated tests of the built app: the same as dropping these paths on the window, and
- *  the same as choosing the patch at a path for a game (which a person does in a file dialog). */
-Object.assign(window, { pspManagerDrop: add, pspManagerPatch: patchGame })
+ *  the same as choosing the patch at a path for a game (which a person does in a file dialog).
+ *  The sample data's scenes start a check of the stick with the third. */
+Object.assign(window, { pspManagerDrop: add, pspManagerPatch: patchGame, pspManagerCheck: checkStick })

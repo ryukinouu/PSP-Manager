@@ -81,7 +81,8 @@ pub fn place_label(runlevel: &str) -> String {
     }
 }
 
-const BACKUP_SUFFIX: &str = ".psp-manager-backup";
+/// What the name of a file this app keeps as it was, before it first changed it, ends with.
+pub(crate) const BACKUP_SUFFIX: &str = ".psp-manager-backup";
 const CLASSIC_LISTS: [&str; 3] = ["vsh.txt", "game.txt", "pops.txt"];
 
 /// True for the name of a plugin list: these are never copied over from a download.

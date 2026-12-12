@@ -52,6 +52,8 @@
     archive: ['M4 5h16v4H4z', 'M5.5 9v9.5a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9', 'M10 13h4'],
     // A plaster, for a patch.
     patch: ['M3.7 14.7L14.7 3.7a4 4 0 0 1 5.6 5.6L9.3 20.3a4 4 0 0 1-5.6-5.6z', 'M11.3 7.1l5.6 5.6', 'M7.1 11.3l5.6 5.6', 'M12 12h.01'],
+    // A memory card with its contacts, for checking the stick.
+    card: ['M8 3h7.5L19 6.5V20a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z', 'M10 6.5v3', 'M13 6.5v3', 'M16 8v1.5', 'M10 15.5l2 2 3.5-4'],
   }
 </script>
 

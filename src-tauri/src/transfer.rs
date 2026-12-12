@@ -629,7 +629,7 @@ fn pump(from: &mut dyn Read, to: &mut File, cancel: &AtomicBool, moved: &mut dyn
 /// Writes a file into place: `write` fills it under another name beside `dest`, `check` looks
 /// at the result, and only then does it take the place of what was there. `Ok(false)` if
 /// `write` says it was cancelled; then, and after a failure, nothing has changed.
-fn put(dest: &Path, write: &mut dyn FnMut(&mut File) -> io::Result<bool>, check: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<bool> {
+pub(crate) fn put(dest: &Path, write: &mut dyn FnMut(&mut File) -> io::Result<bool>, check: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<bool> {
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir)?;
     }

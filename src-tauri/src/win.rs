@@ -1,14 +1,18 @@
 //! The few Windows calls the app makes itself: what kind of drive a letter is, a volume's name
-//! and file system, the room on it, showing something in File Explorer, and the colours of the
-//! window's frame. unix.rs has the same for Linux and macOS.
+//! and file system, the room on it, reading a file past Windows' cache, showing something in
+//! File Explorer, and the colours of the window's frame. unix.rs has the same for Linux and
+//! macOS.
 
+use std::fs::File;
+use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR};
-use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW};
+use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW, FILE_FLAG_NO_BUFFERING};
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
@@ -56,6 +60,23 @@ pub fn space(path: &Path) -> Option<(u64, u64)> {
     // SAFETY: the outputs are two u64 that live through the call; the third is optional.
     let ok = unsafe { GetDiskFreeSpaceExW(wide(path).as_ptr(), &mut free, &mut total, null_mut()) };
     (ok != 0).then_some((total, free))
+}
+
+/// A file opened so that every read goes to the drive, past what Windows keeps of it in memory
+/// (`FILE_FLAG_NO_BUFFERING`). Such a read has to start at a sector's edge, be whole sectors
+/// long and go into memory that starts at a sector's edge: check.rs reads whole MiB into memory
+/// aligned to 4 KiB, which suits any sector size up to that.
+pub struct Uncached(File);
+
+impl Uncached {
+    pub fn open(path: &Path) -> io::Result<Uncached> {
+        std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_NO_BUFFERING).open(path).map(Uncached)
+    }
+
+    /// Reads at `offset` into `buf`. Fewer bytes than asked for only at the file's end.
+    pub fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.seek_read(buf, offset)
+    }
 }
 
 /// What the file manager is called, as the window names it.

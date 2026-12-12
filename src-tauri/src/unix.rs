@@ -1,9 +1,14 @@
 //! The few calls the app makes itself on Linux and macOS: the room on a volume and whether it is
-//! FAT, the volumes that are mounted, and showing something in the desktop's file manager. The
-//! same names as in win.rs, so the rest of the app calls `os::...` on every system.
+//! FAT, the volumes that are mounted, reading a file past the system's cache, and showing
+//! something in the desktop's file manager. The same names as in win.rs, so the rest of the app
+//! calls `os::...` on every system.
 
 use std::ffi::{CString, OsString};
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -121,6 +126,74 @@ pub fn volumes() -> Vec<PathBuf> {
     found.sort();
     found.dedup();
     found
+}
+
+/// A file opened so that each read goes to the drive, past what Linux keeps of it in memory
+/// (`O_DIRECT`). Such a read has to start at a block's edge, be whole blocks long and go into
+/// memory that starts at a block's edge: check.rs reads whole MiB into memory aligned to 4 KiB.
+/// Some file systems refuse `O_DIRECT` (tmpfs, many FUSE ones such as exfat-fuse): there the file
+/// is read the ordinary way, and before each read the system is told to drop what it keeps of
+/// that part of the file (`POSIX_FADV_DONTNEED`), so the read goes to the drive all the same.
+#[cfg(not(target_os = "macos"))]
+pub struct Uncached {
+    file: File,
+    path: PathBuf,
+    direct: bool,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Uncached {
+    pub fn open(path: &Path) -> io::Result<Uncached> {
+        use std::os::unix::fs::OpenOptionsExt;
+        match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECT).open(path) {
+            Ok(file) => Ok(Uncached { file, path: path.to_path_buf(), direct: true }),
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => Ok(Uncached { file: File::open(path)?, path: path.to_path_buf(), direct: false }),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Reads at `offset` into `buf`. Fewer bytes than asked for only at the file's end.
+    pub fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        if self.direct {
+            match self.file.read_at(buf, offset) {
+                // A file system that takes the flag when the file is opened but not for reading.
+                Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
+                    self.file = File::open(&self.path)?;
+                    self.direct = false;
+                }
+                read => return read,
+            }
+        }
+        // SAFETY: the descriptor is the open file's, which lives through the call; the call only
+        // advises the system and changes no memory of ours.
+        unsafe {
+            libc::posix_fadvise(self.file.as_raw_fd(), offset as libc::off_t, buf.len() as libc::off_t, libc::POSIX_FADV_DONTNEED);
+        }
+        self.file.read_at(buf, offset)
+    }
+}
+
+/// A file opened so that each read goes to the drive, past what macOS keeps of it in memory
+/// (`F_NOCACHE`).
+#[cfg(target_os = "macos")]
+pub struct Uncached(File);
+
+#[cfg(target_os = "macos")]
+impl Uncached {
+    pub fn open(path: &Path) -> io::Result<Uncached> {
+        let file = File::open(path)?;
+        // SAFETY: the descriptor is the open file's, which lives through the call; F_NOCACHE takes
+        // a number and changes no memory of ours.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Uncached(file))
+    }
+
+    /// Reads at `offset` into `buf`. Fewer bytes than asked for only at the file's end.
+    pub fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read_at(buf, offset)
+    }
 }
 
 /// A command for a program of the system, without what an AppImage sets for its own programs:
@@ -296,6 +369,22 @@ mod tests {
         unprotect(&file).unwrap();
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o644);
         unprotect(&file).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Where `O_DIRECT` is refused, a file is read the ordinary way after the system is told to
+    /// drop what it keeps of it.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_file_system_without_o_direct_is_read_all_the_same() {
+        let dir = scratch("unix-uncached");
+        let data: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+        let path = put(&dir, "a.bin", &data);
+        let mut file = Uncached { file: File::open(&path).unwrap(), path: path.clone(), direct: false };
+        let mut buf = vec![0u8; 8192];
+        assert_eq!(file.read_at(4096, &mut buf).unwrap(), data.len() - 4096);
+        assert!(buf[..data.len() - 4096] == data[4096..]);
+        assert_eq!(file.read_at(16384, &mut buf).unwrap(), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

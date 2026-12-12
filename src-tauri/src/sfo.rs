@@ -79,6 +79,12 @@ impl Sfo {
     pub fn disc_id(&self) -> Option<&str> {
         self.get("DISC_ID")
     }
+
+    /// `HRKGMP_VER`: the version of the game's OPNSSMP.BIN, a module some games load as they
+    /// start; 0 for a game that has none. ARK-4 keeps it in its list of games (isocache.rs).
+    pub fn hrkgmp_ver(&self) -> u32 {
+        self.number("HRKGMP_VER").unwrap_or(0)
+    }
 }
 
 /// Text on one line, with single spaces.
@@ -100,6 +106,8 @@ mod tests {
         assert_eq!(s.title().as_deref(), Some("Lumen Drift Remix"));
         assert_eq!(s.number("PARENTAL_LEVEL"), Some(5));
         assert_eq!(s.get("MISSING"), None);
+        assert_eq!(s.hrkgmp_ver(), 0);
+        assert_eq!(Sfo::parse(&sfo(&[("TITLE", "Dissidia")], &[("HRKGMP_VER", 1)])).unwrap().hrkgmp_ver(), 1);
     }
 
     #[test]

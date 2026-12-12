@@ -1,11 +1,13 @@
 //! PSP-Manager: shows what is on a PSP's memory stick, and puts what is dropped on it where it
 //! belongs. See README.md at the repository root for how the parts fit together.
 
+pub mod check;
 pub mod classify;
 pub mod cli;
 mod commands;
 pub mod core;
 pub mod disc;
+pub mod isocache;
 pub mod library;
 pub mod mounts;
 pub mod patch;
@@ -23,7 +25,8 @@ pub mod unix;
 pub mod win;
 
 /// The calls that differ between Windows (win.rs) and Linux and macOS (unix.rs), under one
-/// name: `os::space`, `os::reveal`, `os::unprotect`, `os::FILE_MANAGER` and the like.
+/// name: `os::space`, `os::reveal`, `os::unprotect`, `os::Uncached`, `os::FILE_MANAGER` and the
+/// like.
 pub mod os {
     #[cfg(unix)]
     pub use crate::unix::*;
@@ -169,6 +172,8 @@ pub fn run() {
             commands::start_patch,
             commands::copy_out,
             commands::cancel_transfer,
+            commands::start_check,
+            commands::repair_iso_cache,
             commands::delete_items,
             commands::set_plugin_enabled,
             commands::remove_plugin_line,
