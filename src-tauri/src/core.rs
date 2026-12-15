@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -14,6 +15,7 @@ use crate::isocache;
 use crate::library::{self, Cache, Entry, Library};
 use crate::plugins::{self, Place, Style};
 use crate::settings::{self, Settings};
+use crate::share;
 use crate::source::split_name;
 use crate::stick::{self, Stick};
 use crate::transfer::{self, Batch, Decision, Fit, Offer, PlanItem, Planned, Progress, Scratch, State};
@@ -46,6 +48,8 @@ struct Inner {
     fixed: Option<PathBuf>,
     /// Paths given with `--drop`, until the window takes them.
     drops: Mutex<Vec<String>>,
+    /// Where the games of each stick that is read are sent, for Raven Suite (share.rs).
+    share: Sender<Vec<share::Game>>,
 }
 
 /// One patch among those the user chose for a game, as the window shows it.
@@ -116,6 +120,12 @@ pub struct PlanView {
 
 impl Core {
     pub fn new(args: Args) -> Core {
+        Core::telling(args, share::writer(settings::raven_suite()))
+    }
+
+    /// `new`, with where the games of each stick that is read are sent: to the thread that
+    /// writes them into Raven Suite's folder, or to a test.
+    fn telling(args: Args, share: Sender<Vec<share::Game>>) -> Core {
         Scratch::sweep();
         Core(Arc::new(Inner {
             settings: Mutex::new(settings::load()),
@@ -127,6 +137,7 @@ impl Core {
             busy: AtomicU8::new(IDLE),
             fixed: args.stick,
             drops: Mutex::new(args.drops),
+            share,
         }))
     }
 
@@ -208,6 +219,12 @@ impl Core {
         let library = library::scan(&root, self.style(&root), &self.0.cache);
         // The games were read for the library just now: their images are not read again.
         let iso_cache = isocache::view(&root, &|path: &Path| library::game(path, &self.0.cache));
+        // Raven Suite is told which games these are (share.rs): the list is handed to the thread
+        // that writes it down, which the window does not wait for. Not for a stick that was
+        // pulled out while it was read, which shows no games: Raven Suite keeps the ones it knows.
+        if stick::looks_like_one(&root) {
+            let _ = self.0.share.send(share::games(&library.games));
+        }
         Ok(Scan { library, iso_cache, stick: self.describe(&root) })
     }
 
@@ -510,7 +527,7 @@ pub fn size_text(bytes: u64) -> String {
 mod tests {
     use super::*;
     use crate::fixtures::{self, fixture};
-    use crate::testkit::{cso, iso, iso_cache, put, scratch, sfo, stick as make_stick, zip};
+    use crate::testkit::{cso, iso, iso_cache, pbp, put, scratch, sfo, stick as make_stick, zip};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -742,6 +759,39 @@ mod tests {
         assert_eq!(core.sticks().len(), 1);
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn raven_suite_is_told_the_games_of_each_stick_that_is_read() {
+        crate::testkit::isolate();
+        let root = make_stick("core-share");
+        let image = |title: &str, id: &str| iso(Some((&sfo(&[("TITLE", title), ("DISC_ID", id)], &[]), None)), false);
+        put(&root, "ISO/Lumen Drift (USA).iso", &image("Lumen Drift", "ULUS10041"));
+        put(&root, "ISO/RPG/Amber Quest.cso", &cso(&image("Amber Quest", "ULES01432")));
+        put(&root, "ISO/Lumen Drift (patched).iso", &image("Lumen Drift", "ULUS10041"));
+        put(&root, "ISO/unknown.dax", b"DAX");
+        put(&root, "PSP/GAME/SLUS00594/EBOOT.PBP", &pbp(&sfo(&[("TITLE", "Crash Racer"), ("CATEGORY", "ME"), ("DISC_ID", "SLUS00594")], &[]), None));
+        // An app, a save and a plugin, each with a code in it: none of them is a game.
+        put(&root, "PSP/GAME/Tool/EBOOT.PBP", &pbp(&sfo(&[("TITLE", "Tiny Tool"), ("CATEGORY", "MG"), ("DISC_ID", "UCJS10041")], &[]), None));
+        put(&root, "PSP/SAVEDATA/ULUS10336SAVE/PARAM.SFO", &sfo(&[("TITLE", "Paper Kingdoms"), ("CATEGORY", "MS"), ("DISC_ID", "ULUS10336")], &[]));
+        put(&root, "SEPLUGINS/NPJH50465.prx", b"prx");
+        let (send, lists) = mpsc::channel();
+        let core = Core::telling(Args { stick: Some(root.clone()), ..Args::default() }, send);
+        let named = root.to_string_lossy().into_owned();
+        let game = |id: &str, title: &str| share::Game { id: id.into(), title: title.into() };
+
+        assert_eq!(core.scan(&named).unwrap().library.games.len(), 5);
+        assert_eq!(lists.try_recv().unwrap(), [game("ULES01432", "Amber Quest"), game("SLUS00594", "Crash Racer"), game("ULUS10041", "Lumen Drift")]);
+        // Each look at the stick tells of it, once.
+        core.delete(&named, &["ISO/RPG/Amber Quest.cso".to_string()]).unwrap();
+        core.scan(&named).unwrap();
+        assert_eq!(lists.try_recv().unwrap(), [game("SLUS00594", "Crash Racer"), game("ULUS10041", "Lumen Drift")]);
+        assert!(lists.try_recv().is_err());
+
+        // A stick that is pulled out shows nothing, and nothing is told of it.
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(core.scan(&named).unwrap().library.games.is_empty());
+        assert!(lists.try_recv().is_err());
     }
 
     #[test]

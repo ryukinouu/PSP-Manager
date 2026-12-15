@@ -174,6 +174,16 @@ and nothing is written until **Repair** is pressed.
 - The check of the memory stick only reads. Repairing ARK-4's list of games writes that one
   file, only when asked, and keeps the list as it was.
 
+## What it tells Raven Suite
+
+Each time PSP-Manager reads a memory stick, it tells Raven Suite which games are on it, so that
+Raven Suite can show on Discord which game is being played. It writes each game's product code
+and title (no homebrew, saves or plugins) to `games.json` in the folder Raven Suite keeps its
+settings in: `%APPDATA%\Raven Suite` on Windows, `~/.config/Raven Suite` on Linux (or under
+`$XDG_CONFIG_HOME`) and `~/Library/Application Support/Raven Suite` on macOS. The file stays on
+the computer: PSP-Manager sends nothing anywhere. Where Raven Suite is not installed, that
+folder is not there, and nothing is written.
+
 ## Limits
 
 - Archives: `.zip` and `.7z` (packed with LZMA, LZMA2, PPMd, BZip2 or stored, with 7-Zip's
@@ -296,6 +306,7 @@ Tauri 2 (Rust) with a Svelte 5 interface, in Raven Suite's look (`src/theme.css`
 | `check.rs` | The check of the memory stick: which pieces to read, each read twice and compared |
 | `isocache.rs` | ARK-4's list of games, and its repair |
 | `library.rs`, `stick.rs` | What is on a stick; finding sticks; paths that cannot leave the stick, and names found in any capitals |
+| `share.rs` | The list of a stick's games that Raven Suite reads (`games.json`) |
 | `win.rs`, `unix.rs`, `mounts.rs` | What differs by system: drives and volumes, the room on them, reading past the system's cache, showing a file in File Explorer, Finder or the Linux file manager; where Linux and macOS mount volumes |
 | `core.rs`, `commands.rs`, `lib.rs` | The app's state, what the window can ask of it, and startup |
 | `src/lib/*.svelte`, `store.svelte.ts` | The window: pages, the plan, the progress bar, what a check found |

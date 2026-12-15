@@ -41,6 +41,21 @@ pub fn dir() -> PathBuf {
     base(|name| std::env::var_os(name)).unwrap_or_else(std::env::temp_dir).join("PSP-Manager")
 }
 
+/// The folder Raven Suite keeps its own settings in, beside this app's on each system:
+/// `%APPDATA%\Raven Suite`, `~/Library/Application Support/Raven Suite`, `$XDG_CONFIG_HOME/Raven
+/// Suite` (`~/.config/Raven Suite`). The app tells Raven Suite of a stick's games there
+/// (share.rs). `None` where the system names no folder for settings. With `PSP_MANAGER_DATA`
+/// (tests) it is `Raven Suite` inside that folder, so that no test comes near the real one.
+pub fn raven_suite() -> Option<PathBuf> {
+    raven_suite_from(|name| std::env::var_os(name))
+}
+
+/// `raven_suite`, from the environment (`var`).
+fn raven_suite_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let tests = var("PSP_MANAGER_DATA").map(PathBuf::from);
+    tests.or_else(|| base(var)).map(|dir| dir.join("Raven Suite"))
+}
+
 /// The folder for programs' settings, from the environment (`var`).
 fn base(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
     let set = |name: &str| var(name).filter(|value| !value.is_empty()).map(PathBuf::from);
@@ -102,5 +117,23 @@ mod tests {
             assert_eq!(base(env(&[("HOME", "/home/me"), ("XDG_CONFIG_HOME", "relative")])), Some(PathBuf::from("/home/me/.config")));
         }
         assert_eq!(base(env(&[])), None);
+    }
+
+    #[test]
+    fn raven_suites_folder_is_beside_the_settings() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| value.into());
+        let found = raven_suite_from(env(&[("APPDATA", "C:\\Users\\me\\AppData\\Roaming"), ("HOME", "/home/me"), ("XDG_CONFIG_HOME", "/home/me/.cfg")]));
+        if cfg!(windows) {
+            assert_eq!(found, Some(PathBuf::from("C:\\Users\\me\\AppData\\Roaming\\Raven Suite")));
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(found, Some(PathBuf::from("/home/me/Library/Application Support/Raven Suite")));
+        } else {
+            assert_eq!(found, Some(PathBuf::from("/home/me/.cfg/Raven Suite")));
+            assert_eq!(raven_suite_from(env(&[("HOME", "/home/me")])), Some(PathBuf::from("/home/me/.config/Raven Suite")));
+        }
+        assert_eq!(raven_suite_from(env(&[])), None);
+        // In a test it is inside the test's own folder, wherever the system keeps settings.
+        let test = raven_suite_from(env(&[("PSP_MANAGER_DATA", "scratch"), ("APPDATA", "C:\\Users\\me\\AppData\\Roaming"), ("HOME", "/home/me")]));
+        assert_eq!(test, Some(PathBuf::from("scratch").join("Raven Suite")));
     }
 }

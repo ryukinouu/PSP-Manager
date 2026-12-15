@@ -16,6 +16,7 @@ pub mod plugins;
 pub mod settings;
 pub mod sevenz;
 pub mod sfo;
+pub mod share;
 pub mod source;
 pub mod stick;
 pub mod transfer;
